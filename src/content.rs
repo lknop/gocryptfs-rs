@@ -213,6 +213,15 @@ impl ContentEnc {
         out
     }
 
+    /// The largest plaintext size whose ciphertext size still fits in an
+    /// `off_t`. Larger offsets would overflow the offset math.
+    pub fn max_plain_size(&self) -> u64 {
+        let room = i64::MAX as u64 - HEADER_LEN;
+        let full = room / self.cipher_bs;
+        let rest = (room % self.cipher_bs).saturating_sub(self.block_overhead());
+        full * PLAIN_BS + rest
+    }
+
     pub fn block_no_to_cipher_off(&self, block_no: u64) -> u64 {
         HEADER_LEN + block_no * self.cipher_bs
     }
@@ -326,6 +335,26 @@ mod tests {
                     p
                 );
             }
+        }
+    }
+
+    #[test]
+    fn max_plain_size_is_the_largest_addressable() {
+        for (c, bits) in [
+            (ContentCipher::AesGcm, 128),
+            (ContentCipher::XChaCha20Poly1305, 192),
+        ] {
+            let e = enc(c, bits);
+            let m = e.max_plain_size();
+            assert!(e.plain_size_to_cipher_size(m) <= i64::MAX as u64);
+            let next = (m + 1) as u128;
+            let blocks = (next - 1) / PLAIN_BS as u128;
+            let c_next = HEADER_LEN as u128
+                + blocks * e.cipher_bs as u128
+                + (next - 1) % PLAIN_BS as u128
+                + e.block_overhead() as u128
+                + 1;
+            assert!(c_next > i64::MAX as u128);
         }
     }
 

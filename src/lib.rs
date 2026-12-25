@@ -248,7 +248,8 @@ impl OpenOptions {
         self.write = v;
         self
     }
-    /// Create the file if it does not exist. Implies `write`.
+    /// Create the file if it does not exist. Implies `write`; turning
+    /// `write` off again makes `open_file` fail with `EINVAL`, as in std.
     pub fn create(&mut self, v: bool) -> &mut Self {
         self.create = v;
         if v {
@@ -308,6 +309,11 @@ pub(crate) struct Inner {
     /// Taken exclusively while the permissions of a write-only file are
     /// temporarily relaxed.
     pub write_only_lock: RwLock<()>,
+    /// Serializes operations that add, remove or rename directory entries.
+    /// A mount gets this from the kernel's directory locks; without it,
+    /// concurrent changes of one long name can lose its `.name` file.
+    /// Taken before `diriv_lock`.
+    pub ns_lock: Mutex<()>,
 }
 
 /// An unlocked gocryptfs volume. Cheap to clone and safe to share between

@@ -2,6 +2,7 @@
 //!
 //! Mirrors `internal/configfile` of the Go reference implementation.
 
+use std::fmt;
 use std::path::Path;
 
 use base64::Engine;
@@ -78,16 +79,24 @@ pub struct ScryptKdf {
 }
 
 impl ScryptKdf {
-    fn new(log_n: u8) -> ScryptKdf {
+    /// `log_n` 0 means the default, as in gocryptfs; otherwise 10 to 28, the
+    /// range `gocryptfs -scryptn` accepts.
+    fn new(log_n: u8) -> Result<ScryptKdf, Error> {
+        let log_n = if log_n == 0 { SCRYPT_DEFAULT_LOGN } else { log_n };
+        if !(SCRYPT_MIN_LOGN..=28).contains(&u32::from(log_n)) {
+            return Err(Error::InvalidConfig(format!(
+                "scrypt logN must be between {SCRYPT_MIN_LOGN} and 28, not {log_n}"
+            )));
+        }
         let mut salt = vec![0u8; KEY_LEN];
         rand_bytes(&mut salt);
-        ScryptKdf {
+        Ok(ScryptKdf {
             salt,
             n: 1 << log_n,
             r: 8,
             p: 1,
             key_len: KEY_LEN as u32,
-        }
+        })
     }
 
     fn validate(&self) -> Result<(), Error> {
@@ -296,7 +305,7 @@ impl ConfFile {
         password: &[u8],
         log_n: u8,
     ) -> Result<(), Error> {
-        self.scrypt_object = ScryptKdf::new(log_n);
+        self.scrypt_object = ScryptKdf::new(log_n)?;
         let hash = self.scrypt_object.derive_key(password)?;
         let ce = self.key_encrypter(&hash);
         self.encrypted_key = ce.encrypt_block(key, 0, None);
@@ -326,18 +335,22 @@ impl ConfFile {
             .create_new(true)
             .mode(0o400)
             .open(&tmp)?;
-        f.write_all(&self.to_json())?;
-        if let Err(e) = f.sync_all() {
-            log::warn!("Warning: fsync failed: {e}");
+        let res = f.write_all(&self.to_json()).and_then(|()| {
+            if let Err(e) = f.sync_all() {
+                log::warn!("Warning: fsync failed: {e}");
+            }
+            drop(f);
+            std::fs::rename(&tmp, path)
+        });
+        if res.is_err() {
+            let _ = std::fs::remove_file(&tmp);
         }
-        drop(f);
-        std::fs::rename(&tmp, path)?;
-        Ok(())
+        Ok(res?)
     }
 }
 
 /// Options for creating a new volume, as the `gocryptfs -init` flags.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct InitOptions {
     /// `-plaintextnames`: do not encrypt file names.
     pub plaintext_names: bool,
@@ -350,12 +363,29 @@ pub struct InitOptions {
     /// `-longnamemax`: hash encrypted names longer than this (62..=255).
     /// 0 means the default of 255.
     pub long_name_max: u8,
-    /// `-scryptn`: scrypt cost as log2(N). The default is 16.
+    /// `-scryptn`: scrypt cost as log2(N), 10 to 28. 0 or the default: 16.
     pub scrypt_log_n: u8,
-    /// Use this master key instead of generating a random one.
+    /// Use this master key instead of generating a random one. Not shown by
+    /// `Debug`. It isn't overwritten when the options are dropped: wipe it
+    /// yourself if that matters.
     pub master_key: Option<[u8; KEY_LEN]>,
     /// The `Creator` string stored in the config file.
     pub creator: String,
+}
+
+impl fmt::Debug for InitOptions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("InitOptions")
+            .field("plaintext_names", &self.plaintext_names)
+            .field("deterministic_names", &self.deterministic_names)
+            .field("xchacha", &self.xchacha)
+            .field("aessiv", &self.aessiv)
+            .field("long_name_max", &self.long_name_max)
+            .field("scrypt_log_n", &self.scrypt_log_n)
+            .field("master_key", &self.master_key.map(|_| "<hidden>"))
+            .field("creator", &self.creator)
+            .finish()
+    }
 }
 
 impl Default for InitOptions {
@@ -381,7 +411,7 @@ pub(crate) fn create(
     let mut cf = ConfFile {
         creator: opts.creator.clone(),
         encrypted_key: Vec::new(),
-        scrypt_object: ScryptKdf::new(opts.scrypt_log_n),
+        scrypt_object: ScryptKdf::new(opts.scrypt_log_n)?,
         version: CURRENT_VERSION,
         feature_flags: Vec::new(),
         fido2: None,
@@ -447,10 +477,11 @@ pub fn format_master_key(key: &[u8; KEY_LEN]) -> Zeroizing<String> {
 /// Parse a master key in the format gocryptfs prints it
 /// (`ed7f6d83-40cce86c-...`, dashes and whitespace optional).
 pub fn parse_master_key(s: &str) -> Result<Zeroizing<[u8; KEY_LEN]>, Error> {
-    let hex: String = s
-        .chars()
-        .filter(|c| !c.is_whitespace() && *c != '-')
-        .collect();
+    let hex: Zeroizing<String> = Zeroizing::new(
+        s.chars()
+            .filter(|c| !c.is_whitespace() && *c != '-')
+            .collect(),
+    );
     if hex.len() != KEY_LEN * 2 || !hex.is_ascii() {
         return Err(Error::InvalidConfig(format!(
             "master key must be {} hex digits",

@@ -156,7 +156,7 @@ impl Inner {
         if is_acl(name) {
             return loc.get(name);
         }
-        let cname = self.encrypt_xattr_name(name).map_err(|_| err(Errno::IO))?;
+        let cname = self.encrypt_xattr_name(name)?;
         let cdata = loc.get(&cname)?;
         self.decrypt_xattr_value(&cdata)
     }
@@ -185,9 +185,7 @@ impl Inner {
         } else {
             self.content.encrypt_block(value, 0, None)
         };
-        let cname = self
-            .encrypt_xattr_name(name)
-            .map_err(|_| err(Errno::INVAL))?;
+        let cname = self.encrypt_xattr_name(name)?;
         loc.set(&cname, &cdata, f)
     }
 
@@ -197,8 +195,7 @@ impl Inner {
         let cname = if is_acl(name) {
             name.to_vec()
         } else {
-            self.encrypt_xattr_name(name)
-                .map_err(|_| err(Errno::INVAL))?
+            self.encrypt_xattr_name(name)?
         };
         loc.remove(&cname)
     }

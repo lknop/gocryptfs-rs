@@ -60,6 +60,33 @@ impl Target {
     }
 }
 
+/// How a path ends, beyond its last name. `Path::components` drops a
+/// trailing `/` and `.`, but they mean something to the kernel.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Trailing {
+    None,
+    /// `name/`: must be a directory.
+    Slash,
+    /// `name/.`: must be a directory, and can't be removed or renamed.
+    Dot,
+}
+
+pub(crate) fn trailing(path: &Path) -> Trailing {
+    let b = path.as_os_str().as_bytes();
+    let mut end = b.len();
+    while end > 0 && b[end - 1] == b'/' {
+        end -= 1;
+    }
+    let last = b[..end].rsplit(|&c| c == b'/').next().unwrap_or(b"");
+    if last == b"." && end > 1 {
+        Trailing::Dot
+    } else if end < b.len() && end > 0 {
+        Trailing::Slash
+    } else {
+        Trailing::None
+    }
+}
+
 pub(crate) fn components(path: &Path) -> io::Result<Vec<&[u8]>> {
     let mut v = Vec::new();
     for c in path.components() {
@@ -150,10 +177,11 @@ impl Inner {
         if let Some(iv) = self.diriv_cache.lock().unwrap().get(&key) {
             return Ok(*iv);
         }
-        let data = {
-            let _g = self.diriv_lock.read().unwrap();
-            sys::read_small_file(fd, DIRIV_FILENAME.as_bytes(), DIRIV_LEN)
-        };
+        // Read and cache under the lock: rmdir and mkdir take it exclusively,
+        // so an IV read here can't be cached after its directory is gone and
+        // its inode number reused.
+        let _g = self.diriv_lock.read().unwrap();
+        let data = sys::read_small_file(fd, DIRIV_FILENAME.as_bytes(), DIRIV_LEN);
         let data = data.map_err(|e| {
             log::warn!("could not read {DIRIV_FILENAME}: {e}");
             err(Errno::IO)
@@ -163,12 +191,16 @@ impl Inner {
             return Err(err(Errno::IO));
         }
         let iv: [u8; DIRIV_LEN] = data[..].try_into().unwrap();
+        self.cache_dir_iv(key, iv);
+        Ok(iv)
+    }
+
+    fn cache_dir_iv(&self, key: (u64, u64), iv: [u8; DIRIV_LEN]) {
         let mut cache = self.diriv_cache.lock().unwrap();
         if cache.len() >= DIRIV_CACHE_MAX {
             cache.clear();
         }
         cache.insert(key, iv);
-        Ok(iv)
     }
 
     pub fn forget_dir_iv(&self, key: (u64, u64)) {
@@ -177,6 +209,10 @@ impl Inner {
 
     /// Ciphertext name of child `name` in `dir`.
     pub(crate) fn enc_child(&self, dir: &DirCtx, name: &[u8]) -> io::Result<Vec<u8>> {
+        // The kernel never passes these on; refuse them as it would.
+        if name.contains(&0) || name.contains(&b'/') {
+            return Err(err(Errno::INVAL));
+        }
         if self.plaintext_names {
             if name.len() > NAME_MAX {
                 return Err(err(Errno::NAMETOOLONG));
@@ -227,6 +263,16 @@ impl Inner {
             Some((last, parents)) => {
                 let dir = self.walk(parents)?;
                 let cname = self.enc_child(&dir, last)?;
+                if trailing(path) != Trailing::None {
+                    // "name/" must be a directory if it exists.
+                    match sys::statx_at(dir.fd.as_fd(), &cname) {
+                        Ok(st) if file_type(st.stx_mode as u32) != FileType::Dir => {
+                            return Err(err(Errno::NOTDIR));
+                        }
+                        Err(e) if !is(&e, Errno::NOENT) => return Err(e),
+                        _ => {}
+                    }
+                }
                 Ok(Target::Child {
                     dir,
                     cname,
@@ -258,6 +304,29 @@ impl Inner {
             0o444,
             false,
         )
+    }
+
+    /// Write `hash.name` for an entry about to be created under the hashed
+    /// name `hash`. Returns true if the entry already exists (its `.name` is
+    /// then already right: hashes are unique). A `.name` file without its
+    /// entry, left by a crash, is replaced. Caller holds `ns_lock`.
+    pub fn prepare_long_name(&self, dir: &DirCtx, hash: &[u8], name: &[u8]) -> io::Result<bool> {
+        match self.write_long_name(dir, hash, name) {
+            Err(e) if is(&e, Errno::EXIST) => match sys::statx_at(dir.fd.as_fd(), hash) {
+                Ok(_) => Ok(true),
+                Err(e) if is(&e, Errno::NOENT) => {
+                    log::warn!(
+                        "replacing a leftover {:?}",
+                        String::from_utf8_lossy(&longname_file(hash))
+                    );
+                    sys::unlinkat(dir.fd.as_fd(), &longname_file(hash), AtFlags::empty())?;
+                    self.write_long_name(dir, hash, name)?;
+                    Ok(false)
+                }
+                Err(e) => Err(e),
+            },
+            r => r.map(|()| false),
+        }
     }
 
     pub fn delete_long_name(&self, dirfd: BorrowedFd<'_>, hash: &[u8]) {
@@ -335,7 +404,10 @@ impl Inner {
         let res = sys::open_dir_path(dir.fd.as_fd(), cname).and_then(|fd| {
             let mut iv = [0u8; DIRIV_LEN];
             rand_bytes(&mut iv);
-            sys::write_new_file(fd.as_fd(), DIRIV_FILENAME.as_bytes(), &iv, 0o444, true)
+            sys::write_new_file(fd.as_fd(), DIRIV_FILENAME.as_bytes(), &iv, 0o444, true)?;
+            // Replaces whatever is cached for a reused inode number.
+            self.cache_dir_iv(qino(&sys::fstatx(fd.as_fd())?), iv);
+            Ok(())
         });
         if let Err(e) = res {
             if let Err(e2) = sys::unlinkat(dir.fd.as_fd(), cname, AtFlags::REMOVEDIR) {
@@ -456,7 +528,10 @@ impl Inner {
                 "Rmdir: {:?}: {DIRIV_FILENAME} is missing",
                 String::from_utf8_lossy(cname)
             );
-            return sys::unlinkat(dir.fd.as_fd(), cname, AtFlags::REMOVEDIR);
+            let _g = self.diriv_lock.write().unwrap();
+            sys::unlinkat(dir.fd.as_fd(), cname, AtFlags::REMOVEDIR)?;
+            self.forget_dir_iv(key);
+            return Ok(());
         }
         if children.len() > 1 || children[0] != DIRIV_FILENAME.as_bytes() {
             return Err(err(Errno::NOTEMPTY));
@@ -484,9 +559,13 @@ impl Inner {
         Ok(())
     }
 
+    /// Caller holds `ns_lock`.
     pub fn remove_dir(&self, path: &Path) -> io::Result<()> {
         self.check_writable()?;
         let (dir, cname, _) = self.child(path, Errno::BUSY)?;
+        if trailing(path) == Trailing::Dot {
+            return Err(err(Errno::INVAL));
+        }
         if self.plaintext_names {
             return sys::unlinkat(dir.fd.as_fd(), &cname, AtFlags::REMOVEDIR);
         }
@@ -590,6 +669,7 @@ impl Volume {
             diriv_cache: Mutex::new(HashMap::new()),
             diriv_lock: RwLock::new(()),
             write_only_lock: RwLock::new(()),
+            ns_lock: Mutex::new(()),
         };
         // Fail early if the root diriv is missing or corrupt.
         inner.root_ctx()?;
@@ -649,6 +729,7 @@ impl Volume {
     pub fn create_dir(&self, path: impl AsRef<Path>, mode: u32) -> io::Result<()> {
         let inner = &self.inner;
         inner.check_writable()?;
+        let _ns = inner.ns_lock.lock().unwrap();
         let (dir, cname, name) = inner.child(path.as_ref(), Errno::EXIST)?;
         let mode = mode & 0o7777;
         if inner.plaintext_names {
@@ -659,8 +740,8 @@ impl Volume {
         // We need write and execute permissions to create gocryptfs.diriv.
         let tmp_mode = mode | 0o700;
         let long = inner.is_long(&cname);
-        if long {
-            inner.write_long_name(&dir, &cname, &name)?;
+        if long && inner.prepare_long_name(&dir, &cname, &name)? {
+            return Err(err(Errno::EXIST));
         }
         if let Err(e) = inner.mkdir_with_iv(&dir, &cname, tmp_mode) {
             if long {
@@ -675,9 +756,11 @@ impl Volume {
                 OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW,
                 0,
             )?;
-            // Keep a setgid bit inherited from the parent.
+            // Drop the bits we added, but keep what the umask removed off,
+            // and a setgid bit inherited from the parent.
             let st = sys::fstatx(fd.as_fd())?;
-            let new_mode = (st.stx_mode as u32 & 0o2000) | mode;
+            let got = st.stx_mode as u32 & 0o7777;
+            let new_mode = (got & 0o2000) | (got & mode);
             if let Err(e) = sys::retry(|| rustix::fs::fchmod(&fd, Mode::from_raw_mode(new_mode))) {
                 log::warn!("Mkdir: fchmod {tmp_mode:#o} -> {new_mode:#o} failed: {e}");
             }
@@ -687,6 +770,7 @@ impl Volume {
 
     /// Remove an empty directory.
     pub fn remove_dir(&self, path: impl AsRef<Path>) -> io::Result<()> {
+        let _ns = self.inner.ns_lock.lock().unwrap();
         self.inner.remove_dir(path.as_ref())
     }
 
@@ -694,6 +778,7 @@ impl Volume {
     pub fn remove_file(&self, path: impl AsRef<Path>) -> io::Result<()> {
         let inner = &self.inner;
         inner.check_writable()?;
+        let _ns = inner.ns_lock.lock().unwrap();
         let (dir, cname, _) = inner.child(path.as_ref(), Errno::BUSY)?;
         sys::unlinkat(dir.fd.as_fd(), &cname, AtFlags::empty())?;
         if inner.is_long(&cname) {
@@ -716,8 +801,12 @@ impl Volume {
     fn do_rename(&self, from: &Path, to: &Path, noreplace: bool) -> io::Result<()> {
         let inner = &self.inner;
         inner.check_writable()?;
+        let _ns = inner.ns_lock.lock().unwrap();
         let (d1, c1, _) = inner.child(from, Errno::BUSY)?;
         let (d2, c2, n2) = inner.child(to, Errno::BUSY)?;
+        if trailing(from) == Trailing::Dot || trailing(to) == Trailing::Dot {
+            return Err(err(Errno::BUSY));
+        }
         let flags = if noreplace {
             RenameFlags::NOREPLACE
         } else {
@@ -752,16 +841,7 @@ impl Volume {
             return rename();
         }
         let long2 = inner.is_long(&c2);
-        let mut name_file_existed = false;
-        if long2 {
-            match inner.write_long_name(&d2, &c2, &n2) {
-                Ok(()) => {}
-                // The target exists. Hashes are unique, so its .name file is
-                // already right.
-                Err(e) if is(&e, Errno::EXIST) => name_file_existed = true,
-                Err(e) => return Err(e),
-            }
-        }
+        let mut name_file_existed = long2 && inner.prepare_long_name(&d2, &c2, &n2)?;
         let mut res = rename();
         if let Err(e) = &res {
             // An "empty" target directory still contains gocryptfs.diriv.
@@ -774,8 +854,8 @@ impl Volume {
                 // invisible in listings. (The Go reference has this bug: a
                 // directory renamed onto an empty long-named directory
                 // vanishes from readdir and -fsck reports it.)
-                if long2 && name_file_existed {
-                    inner.write_long_name(&d2, &c2, &n2)?;
+                if long2 {
+                    inner.prepare_long_name(&d2, &c2, &n2)?;
                     name_file_existed = false;
                 }
                 res = rename();
@@ -797,11 +877,15 @@ impl Volume {
     pub fn symlink(&self, target: impl AsRef<OsStr>, link: impl AsRef<Path>) -> io::Result<()> {
         let inner = &self.inner;
         inner.check_writable()?;
+        if target.as_ref().as_bytes().contains(&0) {
+            return Err(err(Errno::INVAL));
+        }
+        let _ns = inner.ns_lock.lock().unwrap();
         let (dir, cname, name) = inner.child(link.as_ref(), Errno::EXIST)?;
         let ctarget = inner.encrypt_symlink(target.as_ref().as_bytes());
         let long = inner.is_long(&cname);
-        if long {
-            inner.write_long_name(&dir, &cname, &name)?;
+        if long && inner.prepare_long_name(&dir, &cname, &name)? {
+            return Err(err(Errno::EXIST));
         }
         let res = sys::retry(|| {
             rustix::fs::symlinkat(ctarget.as_slice(), dir.fd.as_fd(), cname.as_slice())
@@ -824,14 +908,15 @@ impl Volume {
     pub fn hard_link(&self, original: impl AsRef<Path>, link: impl AsRef<Path>) -> io::Result<()> {
         let inner = &self.inner;
         inner.check_writable()?;
+        let _ns = inner.ns_lock.lock().unwrap();
         let (d1, c1, _) = inner.child(original.as_ref(), Errno::PERM)?;
         let (d2, c2, n2) = inner.child(link.as_ref(), Errno::EXIST)?;
         // Report a missing source before an existing target, as the kernel
         // does by looking up the source first.
         sys::statx_at(d1.fd.as_fd(), &c1)?;
         let long = inner.is_long(&c2);
-        if long {
-            inner.write_long_name(&d2, &c2, &n2)?;
+        if long && inner.prepare_long_name(&d2, &c2, &n2)? {
+            return Err(err(Errno::EXIST));
         }
         let res = sys::retry(|| {
             rustix::fs::linkat(

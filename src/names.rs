@@ -190,6 +190,10 @@ impl NameTransform {
         if name.is_empty() || name.contains(&0) {
             return Err(err(Errno::INVAL));
         }
+        // XATTR_NAME_MAX; the kernel refuses longer names with ERANGE.
+        if name.len() > 255 {
+            return Err(err(Errno::RANGE));
+        }
         Ok(self.encrypt_raw(name, XATTR_NAME_IV))
     }
 

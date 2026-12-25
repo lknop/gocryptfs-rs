@@ -12,7 +12,7 @@ use rustix::io::Errno;
 
 use crate::content::{ContentEnc, FileId, HEADER_LEN, PLAIN_BS, parse_header, random_header};
 use crate::sys::{self, err, is};
-use crate::volume::{DirCtx, file_type, metadata_from_statx, qino};
+use crate::volume::{DirCtx, Trailing, file_type, metadata_from_statx, qino, trailing};
 use crate::{FileEntry, FileType, Inner, Metadata, OpenOptions, QIno, Volume};
 
 /// Largest chunk handled at once; bounds the temporary buffers.
@@ -26,6 +26,7 @@ pub struct File {
     fd: OwnedFd,
     key: QIno,
     entry: Arc<FileEntry>,
+    readable: bool,
     writable: bool,
 }
 
@@ -33,10 +34,25 @@ impl Volume {
     /// Open (and optionally create) the regular file `path`.
     pub fn open_file(&self, path: impl AsRef<Path>, opts: &OpenOptions) -> io::Result<File> {
         let inner = &self.inner;
+        // As in std: creating and truncating need write access.
+        if (opts.create || opts.create_new || opts.truncate) && !opts.write {
+            return Err(err(Errno::INVAL));
+        }
         if opts.write {
             inner.check_writable()?;
         }
-        let (dir, cname, name) = inner.child(path.as_ref(), Errno::ISDIR)?;
+        let creating = opts.create || opts.create_new;
+        let _ns = creating.then(|| inner.ns_lock.lock().unwrap());
+        let path = path.as_ref();
+        let (dir, cname, name) = inner.child(path, Errno::ISDIR)?;
+        if trailing(path) != Trailing::None {
+            // Not a non-directory (child() checked that), so a directory or
+            // nothing. open(2) can't create "name/" either.
+            return match sys::statx_at(dir.fd.as_fd(), &cname) {
+                Err(e) if !creating => Err(e),
+                _ => Err(err(Errno::ISDIR)),
+            };
+        }
         // We always need read access for read-modify-write. O_NONBLOCK keeps
         // us from blocking on a FIFO; it does nothing for regular files.
         let access = if opts.write {
@@ -65,7 +81,8 @@ impl Volume {
             self.open_existing(&dir, &cname, flags, write_only)?
         };
 
-        let f = File::new(inner.clone(), fd, opts.write)?;
+        drop(_ns);
+        let f = File::new(inner.clone(), fd, opts.read, opts.write)?;
         if opts.truncate {
             let _c = f.entry.content.write().unwrap();
             f.truncate(0)?;
@@ -80,6 +97,16 @@ impl Volume {
         flags: OFlags,
         write_only: bool,
     ) -> io::Result<OwnedFd> {
+        // Don't open device nodes or FIFOs found in the ciphertext directory:
+        // a mount would not open them through gocryptfs either.
+        if let Ok(st) = sys::statx_at(dir.fd.as_fd(), cname)
+            && !matches!(
+                file_type(st.stx_mode as u32),
+                FileType::File | FileType::Dir | FileType::Symlink
+            )
+        {
+            return Err(err(Errno::INVAL));
+        }
         // The shared lock keeps us from racing open_write_only(), which
         // temporarily relaxes a file's permissions.
         let r = {
@@ -106,7 +133,9 @@ impl Volume {
         let inner = &self.inner;
         let flags = flags | OFlags::CREATE | OFlags::EXCL;
         if inner.is_long(cname) {
-            inner.write_long_name(dir, cname, name)?;
+            if inner.prepare_long_name(dir, cname, name)? {
+                return Err(err(Errno::EXIST));
+            }
             let r = sys::openat(dir.fd.as_fd(), cname, flags, mode & 0o7777);
             if r.is_err() {
                 inner.delete_long_name(dir.fd.as_fd(), cname);
@@ -150,7 +179,7 @@ impl Volume {
 }
 
 impl File {
-    fn new(inner: Arc<Inner>, fd: OwnedFd, writable: bool) -> io::Result<File> {
+    fn new(inner: Arc<Inner>, fd: OwnedFd, readable: bool, writable: bool) -> io::Result<File> {
         let st = sys::fstatx(fd.as_fd())?;
         match file_type(st.stx_mode as u32) {
             FileType::File => {}
@@ -171,6 +200,7 @@ impl File {
             fd,
             key,
             entry,
+            readable,
             writable,
         })
     }
@@ -231,13 +261,38 @@ impl File {
             *id = Some(i);
             return Ok((i, false));
         }
+        let new_id = self.write_header()?;
+        *id = Some(new_id);
+        Ok((new_id, true))
+    }
+
+    /// Write a fresh header to an empty file (createHeader).
+    fn write_header(&self) -> io::Result<FileId> {
         let (new_id, buf) = random_header();
         if self.inner.prealloc {
             sys::prealloc(self.fd(), 0, HEADER_LEN)?;
         }
         sys::pwrite_all(self.fd(), &buf, 0)?;
-        *id = Some(new_id);
-        Ok((new_id, true))
+        Ok(new_id)
+    }
+
+    /// Remove the header written to a file that was empty, after the write
+    /// that needed it failed.
+    fn kill_header(&self) {
+        *self.entry.id.lock().unwrap() = None;
+        if let Err(e) = sys::retry(|| rustix::fs::ftruncate(&self.fd, 0)) {
+            log::warn!("ino{}: rollback of the file header failed: {e}", self.key.1);
+        }
+    }
+
+    /// Fail with `EFBIG`, before changing anything, if the file would grow
+    /// past `end` bytes of plaintext that can't be addressed: the
+    /// ciphertext offset must fit in an `i64` (`off_t`).
+    fn check_end(&self, end: Option<u64>) -> io::Result<u64> {
+        match end {
+            Some(e) if e <= self.ce().max_plain_size() => Ok(e),
+            _ => Err(err(Errno::FBIG)),
+        }
     }
 
     /// Decrypt `length` bytes at plaintext offset `off` (doRead). Short at EOF.
@@ -284,12 +339,18 @@ impl File {
         if data.is_empty() {
             return Ok(());
         }
+        self.check_end(off.checked_add(data.len() as u64))?;
         let (id, was_empty) = self.load_or_create_file_id()?;
+        let res = self.do_write_blocks(data, off, &id);
+        if res.is_err() && was_empty {
+            self.kill_header();
+        }
+        res
+    }
+
+    fn do_write_blocks(&self, data: &[u8], off: u64, id: &FileId) -> io::Result<()> {
         let blocks = ContentEnc::explode_plain_range(off, data.len() as u64);
         let (c_off, _) = self.ce().joint_ciphertext_range(&blocks);
-        if c_off > i64::MAX as u64 {
-            return Err(err(Errno::FBIG));
-        }
         let mut pos = 0usize;
         let mut to_encrypt = Vec::with_capacity(blocks.len());
         for b in &blocks {
@@ -307,18 +368,9 @@ impl File {
         }
         let ct = self
             .ce()
-            .encrypt_blocks(&to_encrypt, blocks[0].block_no, &id);
-        if self.inner.prealloc
-            && let Err(e) = sys::prealloc(self.fd(), c_off, ct.len() as u64)
-        {
-            if was_empty {
-                // Kill the file header again.
-                *self.entry.id.lock().unwrap() = None;
-                if let Err(e2) = sys::retry(|| rustix::fs::ftruncate(&self.fd, 0)) {
-                    log::warn!("ino{}: doWrite: rollback failed: {e2}", self.key.1);
-                }
-            }
-            return Err(e);
+            .encrypt_blocks(&to_encrypt, blocks[0].block_no, id);
+        if self.inner.prealloc {
+            sys::prealloc(self.fd(), c_off, ct.len() as u64)?;
         }
         sys::pwrite_all(self.fd(), &ct, c_off)
     }
@@ -351,6 +403,7 @@ impl File {
 
     /// Caller holds the content lock exclusively.
     fn truncate(&self, new_size: u64) -> io::Result<()> {
+        self.check_end(Some(new_size))?;
         if new_size == 0 {
             sys::retry(|| rustix::fs::ftruncate(&self.fd, 0))?;
             // Truncate to zero kills the file header.
@@ -362,7 +415,11 @@ impl File {
             return Ok(());
         }
         if new_size > old_size {
-            return self.truncate_grow(old_size, new_size);
+            let res = self.truncate_grow(old_size, new_size);
+            if res.is_err() {
+                self.undo_growth(old_size);
+            }
+            return res;
         }
         // Shrink: rewrite the new last block if it is partial.
         let block_no = ContentEnc::plain_off_to_block_no(new_size);
@@ -395,8 +452,7 @@ impl File {
         if new.is_multiple_of(PLAIN_BS) {
             if old == 0 {
                 // The file was empty and had no header. Create one.
-                let (id, buf) = random_header();
-                sys::pwrite_all(self.fd(), &buf, 0)?;
+                let id = self.write_header()?;
                 *self.entry.id.lock().unwrap() = Some(id);
             }
             let c_size = self.ce().plain_size_to_cipher_size(new);
@@ -405,9 +461,32 @@ impl File {
         self.do_write(&[0u8], new_eof)
     }
 
+    /// After a failed write or grow: shrink the file back to `old` bytes, so
+    /// that the padding of its last block doesn't remain. Best effort.
+    fn undo_growth(&self, old: u64) {
+        match self.stat_plain_size() {
+            Ok(now) if now > old => {
+                if let Err(e) = self.truncate(old) {
+                    log::warn!("ino{}: undoing a failed grow failed: {e}", self.key.1);
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// Read up to `buf.len()` bytes at offset `off`. Returns the number of
     /// bytes read, which is short only at the end of the file.
     pub fn read_at(&self, buf: &mut [u8], off: u64) -> io::Result<usize> {
+        if !self.readable {
+            return Err(err(Errno::BADF));
+        }
+        // No file extends past max_plain_size(), so reading there finds EOF.
+        let max = self.ce().max_plain_size();
+        if off >= max {
+            return Ok(0);
+        }
+        let buf_len = buf.len().min(usize::try_from(max - off).unwrap_or(usize::MAX));
+        let buf = &mut buf[..buf_len];
         let _c = self.entry.content.read().unwrap();
         let mut done = 0;
         while done < buf.len() {
@@ -431,13 +510,25 @@ impl File {
         if data.is_empty() {
             return Ok(0);
         }
+        self.check_end(off.checked_add(data.len() as u64))?;
         let _c = self.entry.content.write().unwrap();
-        self.write_pad_hole(off)?;
-        let mut done = 0;
-        while done < data.len() {
-            let n = (data.len() - done).min(MAX_IO);
-            self.do_write(&data[done..done + n], off + done as u64)?;
-            done += n;
+        let old_size = self.stat_plain_size()?;
+        let res = self.write_pad_hole(off).and_then(|()| {
+            let mut done = 0;
+            while done < data.len() {
+                let n = (data.len() - done).min(MAX_IO);
+                self.do_write(&data[done..done + n], off + done as u64)?;
+                done += n;
+            }
+            Ok(())
+        });
+        if let Err(e) = res {
+            // Like pwrite(2), a failed write leaves the size as it was.
+            // (A partly written chunk keeps what was written, as there.)
+            if off > old_size {
+                self.undo_growth(old_size);
+            }
+            return Err(e);
         }
         Ok(data.len())
     }
@@ -469,7 +560,6 @@ impl File {
         Ok(self.len()? == 0)
     }
 
-    /// fsync the backing file.
     /// Set access and/or modification time. `None` leaves a time unchanged.
     /// Works on a file opened read-only.
     pub fn set_times(
@@ -490,6 +580,7 @@ impl File {
         self.writable
     }
 
+    /// fsync the backing file.
     pub fn sync_all(&self) -> io::Result<()> {
         sys::retry(|| rustix::fs::fsync(&self.fd))
     }
@@ -505,6 +596,7 @@ impl std::fmt::Debug for File {
         f.debug_struct("File")
             .field("dev", &self.key.0)
             .field("ino", &self.key.1)
+            .field("readable", &self.readable)
             .field("writable", &self.writable)
             .finish()
     }
