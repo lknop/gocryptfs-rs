@@ -458,3 +458,64 @@ fn concurrent_writers_do_not_tear_blocks() {
         );
     }
 }
+
+/// Directory and file handles keep working on their object after a rename,
+/// for listing, metadata, times, permissions and xattrs.
+#[test]
+fn handles_follow_renames() {
+    for (name, opts) in variants() {
+        let (_t, vol) = new_volume(&opts);
+        vol.create_dir("d", 0o755).unwrap();
+        vol.open_file("d/f", OpenOptions::new().create(true))
+            .unwrap()
+            .write_at(b"x", 0)
+            .unwrap();
+        let d = vol.open_dir("d").unwrap();
+        let f = vol.open_file("d/f", &OpenOptions::new()).unwrap();
+        let long = "L".repeat(200);
+        vol.rename("d", &long).unwrap();
+        vol.rename(format!("{long}/f"), format!("{long}/g"))
+            .unwrap();
+        let names: Vec<_> = d
+            .read_dir()
+            .unwrap()
+            .into_iter()
+            .map(|e| e.name.into_string().unwrap())
+            .collect();
+        assert_eq!(names, vec!["g"], "{name}");
+        let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        d.set_times(None, Some(t)).unwrap();
+        d.set_permissions(0o750).unwrap();
+        d.set_xattr("user.d", b"dir", XattrFlags::default())
+            .unwrap();
+        f.set_times(None, Some(t)).unwrap(); // read-only handle
+        f.set_xattr("user.f", b"file", XattrFlags::default())
+            .unwrap();
+        // user.* xattrs need write permission, so set it before chmod 0444.
+        f.set_permissions(0o444).unwrap();
+        let dm = vol.metadata(&long).unwrap();
+        assert_eq!((dm.mode, dm.modified), (0o750, t), "{name}");
+        let fm = vol.metadata(format!("{long}/g")).unwrap();
+        assert_eq!((fm.mode, fm.modified), (0o444, t), "{name}");
+        assert_eq!(vol.get_xattr(&long, "user.d").unwrap(), b"dir");
+        assert_eq!(
+            vol.get_xattr(format!("{long}/g"), "user.f").unwrap(),
+            b"file"
+        );
+        assert_eq!(d.get_child_xattr("g", "user.f").unwrap(), b"file");
+        assert_eq!(d.list_child_xattr("g").unwrap(), vec!["user.f"]);
+        assert_eq!(f.list_xattr().unwrap(), vec!["user.f"]);
+        f.set_permissions(0o644).unwrap();
+        f.remove_xattr("user.f").unwrap();
+        assert!(vol.list_xattr(format!("{long}/g")).unwrap().is_empty());
+        let root = vol.open_dir("").unwrap();
+        assert!(root.is_root());
+        assert_eq!(root.read_dir().unwrap().len(), 1);
+        assert_eq!(
+            vol.open_dir(format!("{long}/g"))
+                .unwrap_err()
+                .raw_os_error(),
+            Some(20)
+        );
+    }
+}

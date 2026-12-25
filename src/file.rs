@@ -22,7 +22,7 @@ const MAX_IO: usize = 256 * PLAIN_BS as usize;
 /// issued concurrently from several threads; they are serialized per inode
 /// like a gocryptfs mount does.
 pub struct File {
-    inner: Arc<Inner>,
+    pub(crate) inner: Arc<Inner>,
     fd: OwnedFd,
     key: QIno,
     entry: Arc<FileEntry>,
@@ -176,6 +176,10 @@ impl File {
     }
 
     fn fd(&self) -> BorrowedFd<'_> {
+        self.fd.as_fd()
+    }
+
+    pub(crate) fn raw_fd(&self) -> BorrowedFd<'_> {
         self.fd.as_fd()
     }
 
@@ -466,6 +470,26 @@ impl File {
     }
 
     /// fsync the backing file.
+    /// Set access and/or modification time. `None` leaves a time unchanged.
+    /// Works on a file opened read-only.
+    pub fn set_times(
+        &self,
+        accessed: Option<std::time::SystemTime>,
+        modified: Option<std::time::SystemTime>,
+    ) -> io::Result<()> {
+        crate::dir::set_times_fd(&self.inner, self.fd(), accessed, modified)
+    }
+
+    /// chmod. Works on a file opened read-only.
+    pub fn set_permissions(&self, mode: u32) -> io::Result<()> {
+        crate::dir::set_permissions_fd(&self.inner, self.fd(), mode)
+    }
+
+    /// Whether the file was opened for writing.
+    pub fn is_writable(&self) -> bool {
+        self.writable
+    }
+
     pub fn sync_all(&self) -> io::Result<()> {
         sys::retry(|| rustix::fs::fsync(&self.fd))
     }

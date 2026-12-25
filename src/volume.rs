@@ -60,7 +60,7 @@ impl Target {
     }
 }
 
-fn components(path: &Path) -> io::Result<Vec<&[u8]>> {
+pub(crate) fn components(path: &Path) -> io::Result<Vec<&[u8]>> {
     let mut v = Vec::new();
     for c in path.components() {
         match c {
@@ -176,7 +176,7 @@ impl Inner {
     }
 
     /// Ciphertext name of child `name` in `dir`.
-    fn enc_child(&self, dir: &DirCtx, name: &[u8]) -> io::Result<Vec<u8>> {
+    pub(crate) fn enc_child(&self, dir: &DirCtx, name: &[u8]) -> io::Result<Vec<u8>> {
         if self.plaintext_names {
             if name.len() > NAME_MAX {
                 return Err(err(Errno::NAMETOOLONG));
@@ -368,7 +368,7 @@ impl Inner {
         })
     }
 
-    fn list_names(dirfd: BorrowedFd<'_>) -> io::Result<Vec<Vec<u8>>> {
+    pub(crate) fn list_names(dirfd: BorrowedFd<'_>) -> io::Result<Vec<Vec<u8>>> {
         let mut dir = rustix::fs::Dir::new(sys::open_dir_read(dirfd)?)?;
         let mut out = Vec::new();
         while let Some(ent) = dir.read() {
@@ -377,6 +377,65 @@ impl Inner {
             if n != b"." && n != b".." {
                 out.push(n.to_vec());
             }
+        }
+        Ok(out)
+    }
+
+    /// The decrypted entries of the directory `ctx`.
+    pub(crate) fn read_dir_ctx(&self, ctx: &DirCtx) -> io::Result<Vec<DirEntry>> {
+        let inner = self;
+        let dirfd = ctx.fd.as_fd();
+        let mut out = Vec::new();
+        for cname in Inner::list_names(dirfd)? {
+            if ctx.is_root && cname == CONF_FILENAME.as_bytes() {
+                continue;
+            }
+            let name = if inner.plaintext_names {
+                cname.clone()
+            } else {
+                if !inner.deterministic_names && cname == DIRIV_FILENAME.as_bytes() {
+                    continue;
+                }
+                let ntype = if inner.long_names {
+                    names::name_type(&cname)
+                } else {
+                    NameType::Normal
+                };
+                let enc_name = match ntype {
+                    NameType::LongName => continue,
+                    NameType::LongContent => match inner.read_long_name(dirfd, &cname) {
+                        Ok(n) => n,
+                        Err(e) => {
+                            log::warn!(
+                                "Readdir: incomplete entry {:?}: could not read .name: {e}",
+                                String::from_utf8_lossy(&cname)
+                            );
+                            continue;
+                        }
+                    },
+                    NameType::Normal => cname.clone(),
+                };
+                match inner.names.decrypt_name(&enc_name, &ctx.iv) {
+                    Ok(n) => n,
+                    Err(e) => {
+                        log::warn!(
+                            "Readdir: could not decrypt entry {:?}: {e}",
+                            String::from_utf8_lossy(&enc_name)
+                        );
+                        continue;
+                    }
+                }
+            };
+            let st = match sys::statx_at(dirfd, &cname) {
+                Ok(st) => st,
+                Err(e) if is(&e, Errno::NOENT) => continue,
+                Err(e) => return Err(e),
+            };
+            let size = inner.plain_size(dirfd, &cname, &st);
+            out.push(DirEntry {
+                name: OsString::from_vec(name),
+                metadata: metadata_from_statx(&st, size),
+            });
         }
         Ok(out)
     }
@@ -581,63 +640,9 @@ impl Volume {
     /// nothing in particular. Corrupt entries are skipped with a warning, as
     /// a gocryptfs mount does.
     pub fn read_dir(&self, path: impl AsRef<Path>) -> io::Result<Vec<DirEntry>> {
-        let inner = &self.inner;
         let comps = components(path.as_ref())?;
-        let ctx = inner.walk(&comps)?;
-        let dirfd = ctx.fd.as_fd();
-        let mut out = Vec::new();
-        for cname in Inner::list_names(dirfd)? {
-            if ctx.is_root && cname == CONF_FILENAME.as_bytes() {
-                continue;
-            }
-            let name = if inner.plaintext_names {
-                cname.clone()
-            } else {
-                if !inner.deterministic_names && cname == DIRIV_FILENAME.as_bytes() {
-                    continue;
-                }
-                let ntype = if inner.long_names {
-                    names::name_type(&cname)
-                } else {
-                    NameType::Normal
-                };
-                let enc_name = match ntype {
-                    NameType::LongName => continue,
-                    NameType::LongContent => match inner.read_long_name(dirfd, &cname) {
-                        Ok(n) => n,
-                        Err(e) => {
-                            log::warn!(
-                                "Readdir: incomplete entry {:?}: could not read .name: {e}",
-                                String::from_utf8_lossy(&cname)
-                            );
-                            continue;
-                        }
-                    },
-                    NameType::Normal => cname.clone(),
-                };
-                match inner.names.decrypt_name(&enc_name, &ctx.iv) {
-                    Ok(n) => n,
-                    Err(e) => {
-                        log::warn!(
-                            "Readdir: could not decrypt entry {:?}: {e}",
-                            String::from_utf8_lossy(&enc_name)
-                        );
-                        continue;
-                    }
-                }
-            };
-            let st = match sys::statx_at(dirfd, &cname) {
-                Ok(st) => st,
-                Err(e) if is(&e, Errno::NOENT) => continue,
-                Err(e) => return Err(e),
-            };
-            let size = inner.plain_size(dirfd, &cname, &st);
-            out.push(DirEntry {
-                name: OsString::from_vec(name),
-                metadata: metadata_from_statx(&st, size),
-            });
-        }
-        Ok(out)
+        let ctx = self.inner.walk(&comps)?;
+        self.inner.read_dir_ctx(&ctx)
     }
 
     /// Create a directory.
@@ -937,7 +942,7 @@ impl Volume {
     }
 }
 
-fn to_timespec(t: Option<SystemTime>) -> rustix::fs::Timespec {
+pub(crate) fn to_timespec(t: Option<SystemTime>) -> rustix::fs::Timespec {
     match t {
         None => rustix::fs::Timespec {
             tv_sec: 0,

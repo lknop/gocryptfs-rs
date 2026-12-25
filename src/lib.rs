@@ -35,6 +35,7 @@
 mod config;
 mod content;
 mod crypto;
+mod dir;
 mod file;
 mod names;
 mod sys;
@@ -52,6 +53,7 @@ use std::time::SystemTime;
 
 pub use config::{ConfFile, InitOptions, parse_master_key};
 pub use crypto::{ContentCipher, KEY_LEN};
+pub use dir::Dir;
 pub use file::File;
 pub use xattr::XattrFlags;
 
