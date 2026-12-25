@@ -39,7 +39,11 @@ impl Volume {
         let (dir, cname, name) = inner.child(path.as_ref(), Errno::ISDIR)?;
         // We always need read access for read-modify-write. O_NONBLOCK keeps
         // us from blocking on a FIFO; it does nothing for regular files.
-        let access = if opts.write { OFlags::RDWR } else { OFlags::RDONLY };
+        let access = if opts.write {
+            OFlags::RDWR
+        } else {
+            OFlags::RDONLY
+        };
         let flags = access | OFlags::NOFOLLOW | OFlags::NONBLOCK;
         let write_only = opts.write && !opts.read;
 
@@ -47,10 +51,14 @@ impl Volume {
             self.create(&dir, &cname, &name, flags, opts.mode)?
         } else if opts.create {
             match self.open_existing(&dir, &cname, flags, write_only) {
-                Err(e) if is(&e, Errno::NOENT) => match self.create(&dir, &cname, &name, flags, opts.mode) {
-                    Err(e) if is(&e, Errno::EXIST) => self.open_existing(&dir, &cname, flags, write_only)?,
-                    r => r?,
-                },
+                Err(e) if is(&e, Errno::NOENT) => {
+                    match self.create(&dir, &cname, &name, flags, opts.mode) {
+                        Err(e) if is(&e, Errno::EXIST) => {
+                            self.open_existing(&dir, &cname, flags, write_only)?
+                        }
+                        r => r?,
+                    }
+                }
                 r => r?,
             }
         } else {
@@ -65,7 +73,13 @@ impl Volume {
         Ok(f)
     }
 
-    fn open_existing(&self, dir: &DirCtx, cname: &[u8], flags: OFlags, write_only: bool) -> io::Result<OwnedFd> {
+    fn open_existing(
+        &self,
+        dir: &DirCtx,
+        cname: &[u8],
+        flags: OFlags,
+        write_only: bool,
+    ) -> io::Result<OwnedFd> {
         // The shared lock keeps us from racing open_write_only(), which
         // temporarily relaxes a file's permissions.
         let r = {
@@ -81,7 +95,14 @@ impl Volume {
         }
     }
 
-    fn create(&self, dir: &DirCtx, cname: &[u8], name: &[u8], flags: OFlags, mode: u32) -> io::Result<OwnedFd> {
+    fn create(
+        &self,
+        dir: &DirCtx,
+        cname: &[u8],
+        name: &[u8],
+        flags: OFlags,
+        mode: u32,
+    ) -> io::Result<OwnedFd> {
         let inner = &self.inner;
         let flags = flags | OFlags::CREATE | OFlags::EXCL;
         if inner.is_long(cname) {
@@ -100,7 +121,12 @@ impl Volume {
     /// file with mode 0200 does not grant. Temporarily add it, reopen, and
     /// restore the mode (openWriteOnlyFile).
     fn open_write_only(&self, dir: &DirCtx, cname: &[u8], flags: OFlags) -> io::Result<OwnedFd> {
-        let wo = sys::openat(dir.fd.as_fd(), cname, OFlags::WRONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK, 0)?;
+        let wo = sys::openat(
+            dir.fd.as_fd(),
+            cname,
+            OFlags::WRONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK,
+            0,
+        )?;
         let st = sys::fstatx(wo.as_fd())?;
         let perms = st.stx_mode as u32 & 0o7777;
         if perms & 0o400 != 0 {
@@ -110,7 +136,11 @@ impl Volume {
         sys::retry(|| rustix::fs::fchmod(&wo, Mode::from_raw_mode(perms | 0o400)))?;
         let p = sys::proc_path(wo.as_fd(), b"");
         let res = sys::retry(|| {
-            rustix::fs::open(p.as_c_str(), (flags & !OFlags::NOFOLLOW) | OFlags::CLOEXEC, Mode::empty())
+            rustix::fs::open(
+                p.as_c_str(),
+                (flags & !OFlags::NOFOLLOW) | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
         });
         if let Err(e) = sys::retry(|| rustix::fs::fchmod(&wo, Mode::from_raw_mode(perms))) {
             log::warn!("openWriteOnlyFile: reverting permissions failed: {e}");
@@ -130,11 +160,19 @@ impl File {
         let key = qino(&st);
         let entry = {
             let mut table = inner.open_files.lock().unwrap();
-            let slot = table.entry(key).or_insert_with(|| (Arc::new(FileEntry::default()), 0));
+            let slot = table
+                .entry(key)
+                .or_insert_with(|| (Arc::new(FileEntry::default()), 0));
             slot.1 += 1;
             slot.0.clone()
         };
-        Ok(File { inner, fd, key, entry, writable })
+        Ok(File {
+            inner,
+            fd,
+            key,
+            entry,
+            writable,
+        })
     }
 
     fn fd(&self) -> BorrowedFd<'_> {
@@ -153,7 +191,11 @@ impl File {
         let n = sys::pread_full(self.fd(), &mut buf, 0)?;
         if n < buf.len() {
             if n != 0 {
-                log::warn!("ino{}: readFileID: incomplete file, got {n} instead of {} bytes", self.key.1, buf.len());
+                log::warn!(
+                    "ino{}: readFileID: incomplete file, got {n} instead of {} bytes",
+                    self.key.1,
+                    buf.len()
+                );
             }
             return Ok(None);
         }
@@ -215,12 +257,21 @@ impl File {
         }
         let first = blocks[0].block_no;
         let plain = self.ce().decrypt_blocks(&ct, first, &id).map_err(|e| {
-            log::warn!("ino{}: corrupt block #{}: {}", self.key.1, e.block_no, e.reason);
+            log::warn!(
+                "ino{}: corrupt block #{}: {}",
+                self.key.1,
+                e.block_no,
+                e.reason
+            );
             err(Errno::IO)
         })?;
         let skip = blocks[0].skip as usize;
         let want = skip + length as usize;
-        Ok(if plain.len() > skip { plain[skip..plain.len().min(want)].to_vec() } else { Vec::new() })
+        Ok(if plain.len() > skip {
+            plain[skip..plain.len().min(want)].to_vec()
+        } else {
+            Vec::new()
+        })
     }
 
     /// Encrypt `data` and write it at plaintext offset `off` (doWrite).
@@ -250,18 +301,20 @@ impl File {
                 to_encrypt.push(chunk.to_vec());
             }
         }
-        let ct = self.ce().encrypt_blocks(&to_encrypt, blocks[0].block_no, &id);
-        if self.inner.prealloc {
-            if let Err(e) = sys::prealloc(self.fd(), c_off, ct.len() as u64) {
-                if was_empty {
-                    // Kill the file header again.
-                    *self.entry.id.lock().unwrap() = None;
-                    if let Err(e2) = sys::retry(|| rustix::fs::ftruncate(&self.fd, 0)) {
-                        log::warn!("ino{}: doWrite: rollback failed: {e2}", self.key.1);
-                    }
+        let ct = self
+            .ce()
+            .encrypt_blocks(&to_encrypt, blocks[0].block_no, &id);
+        if self.inner.prealloc
+            && let Err(e) = sys::prealloc(self.fd(), c_off, ct.len() as u64)
+        {
+            if was_empty {
+                // Kill the file header again.
+                *self.entry.id.lock().unwrap() = None;
+                if let Err(e2) = sys::retry(|| rustix::fs::ftruncate(&self.fd, 0)) {
+                    log::warn!("ino{}: doWrite: rollback failed: {e2}", self.key.1);
                 }
-                return Err(e);
             }
+            return Err(e);
         }
         sys::pwrite_all(self.fd(), &ct, c_off)
     }
@@ -312,7 +365,11 @@ impl File {
         let cipher_off = self.ce().block_no_to_cipher_off(block_no);
         let plain_off = block_no * PLAIN_BS;
         let last_len = new_size - plain_off;
-        let data = if last_len > 0 { self.do_read(plain_off, last_len)? } else { Vec::new() };
+        let data = if last_len > 0 {
+            self.do_read(plain_off, last_len)?
+        } else {
+            Vec::new()
+        };
         sys::retry(|| rustix::fs::ftruncate(&self.fd, cipher_off))?;
         if last_len > 0 {
             self.do_write(&data, plain_off)?;
@@ -323,12 +380,15 @@ impl File {
     /// Grow the file; new blocks in the middle become holes (truncateGrowFile).
     fn truncate_grow(&self, old: u64, new: u64) -> io::Result<()> {
         let new_eof = new - 1;
-        if old > 0 && ContentEnc::plain_off_to_block_no(old - 1) == ContentEnc::plain_off_to_block_no(new_eof) {
+        if old > 0
+            && ContentEnc::plain_off_to_block_no(old - 1)
+                == ContentEnc::plain_off_to_block_no(new_eof)
+        {
             // Grows within one block: write a single zero at the end.
             return self.do_write(&[0u8], new_eof);
         }
         self.zero_pad(old)?;
-        if new % PLAIN_BS == 0 {
+        if new.is_multiple_of(PLAIN_BS) {
             if old == 0 {
                 // The file was empty and had no header. Create one.
                 let (id, buf) = random_header();
@@ -390,7 +450,10 @@ impl File {
     /// Metadata of the open file (fstat), with the plaintext size.
     pub fn metadata(&self) -> io::Result<Metadata> {
         let st = sys::fstatx(self.fd())?;
-        Ok(metadata_from_statx(&st, self.ce().cipher_size_to_plain_size(st.stx_size)))
+        Ok(metadata_from_statx(
+            &st,
+            self.ce().cipher_size_to_plain_size(st.stx_size),
+        ))
     }
 
     /// Plaintext size of the file.
@@ -415,7 +478,11 @@ impl File {
 
 impl std::fmt::Debug for File {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("File").field("dev", &self.key.0).field("ino", &self.key.1).field("writable", &self.writable).finish()
+        f.debug_struct("File")
+            .field("dev", &self.key.0)
+            .field("ino", &self.key.1)
+            .field("writable", &self.writable)
+            .finish()
     }
 }
 

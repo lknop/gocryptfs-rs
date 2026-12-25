@@ -6,8 +6,8 @@ use std::io;
 
 use base64::Engine;
 use base64::alphabet::URL_SAFE;
-use base64::engine::general_purpose::{GeneralPurpose, GeneralPurposeConfig};
 use base64::engine::DecodePaddingMode;
+use base64::engine::general_purpose::{GeneralPurpose, GeneralPurposeConfig};
 use sha2::{Digest, Sha256};
 
 use crate::crypto::Eme;
@@ -65,7 +65,10 @@ pub fn is_valid_name(name: &[u8]) -> bool {
 
 /// PKCS#7 padding to the AES block size.
 fn pad16(orig: &[u8]) -> Vec<u8> {
-    assert!(!orig.is_empty(), "padding zero-length string makes no sense");
+    assert!(
+        !orig.is_empty(),
+        "padding zero-length string makes no sense"
+    );
     let pad_len = 16 - orig.len() % 16;
     let mut padded = orig.to_vec();
     padded.resize(orig.len() + pad_len, pad_len as u8);
@@ -117,7 +120,11 @@ impl NameTransform {
         } else {
             long_name_max as usize
         };
-        NameTransform { eme, long_name_max, b64: GeneralPurpose::new(&URL_SAFE, config) }
+        NameTransform {
+            eme,
+            long_name_max,
+            b64: GeneralPurpose::new(&URL_SAFE, config),
+        }
     }
 
     pub fn b64_encode(&self, data: &[u8]) -> String {

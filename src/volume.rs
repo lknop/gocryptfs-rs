@@ -11,14 +11,19 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use rustix::fs::{AtFlags, CWD, FileType as RFileType, Mode, OFlags, RenameFlags, Statx, StatxTimestamp};
+use rustix::fs::{
+    AtFlags, CWD, FileType as RFileType, Mode, OFlags, RenameFlags, Statx, StatxTimestamp,
+};
 use rustix::io::Errno;
 use zeroize::Zeroizing;
 
 use crate::config::{self, ConfFile, FLAG_HKDF, FLAG_PLAINTEXT_NAMES, FLAG_RAW64, InitOptions};
 use crate::content::ContentEnc;
 use crate::crypto::{ContentCipher, CryptoCore, rand_bytes};
-use crate::names::{self, CONF_FILENAME, DIRIV_FILENAME, DIRIV_LEN, LONGNAME_SUFFIX, NAME_MAX, NameTransform, NameType};
+use crate::names::{
+    self, CONF_FILENAME, DIRIV_FILENAME, DIRIV_LEN, LONGNAME_SUFFIX, NAME_MAX, NameTransform,
+    NameType,
+};
 use crate::sys::{self, err, is};
 use crate::{DirEntry, Error, FileType, Inner, Metadata, StatFs, Unlock, Volume, VolumeOptions};
 
@@ -37,7 +42,11 @@ pub(crate) struct DirCtx {
 /// What a plaintext path refers to.
 pub(crate) enum Target {
     Root(DirCtx),
-    Child { dir: DirCtx, cname: Vec<u8>, name: Vec<u8> },
+    Child {
+        dir: DirCtx,
+        cname: Vec<u8>,
+        name: Vec<u8>,
+    },
 }
 
 impl Target {
@@ -86,7 +95,10 @@ pub(crate) fn file_type(mode: u32) -> FileType {
 }
 
 pub(crate) fn qino(st: &Statx) -> (u64, u64) {
-    (rustix::fs::makedev(st.stx_dev_major, st.stx_dev_minor), st.stx_ino)
+    (
+        rustix::fs::makedev(st.stx_dev_major, st.stx_dev_minor),
+        st.stx_ino,
+    )
 }
 
 pub(crate) fn metadata_from_statx(st: &Statx, size: u64) -> Metadata {
@@ -106,7 +118,11 @@ pub(crate) fn metadata_from_statx(st: &Statx, size: u64) -> Metadata {
         accessed: ts(st.stx_atime),
         modified: ts(st.stx_mtime),
         changed: ts(st.stx_ctime),
-        created: if st.stx_mask & rustix::fs::StatxFlags::BTIME.bits() != 0 { Some(ts(st.stx_btime)) } else { None },
+        created: if st.stx_mask & rustix::fs::StatxFlags::BTIME.bits() != 0 {
+            Some(ts(st.stx_btime))
+        } else {
+            None
+        },
     }
 }
 
@@ -118,7 +134,11 @@ fn longname_file(cname: &[u8]) -> Vec<u8> {
 
 impl Inner {
     pub fn check_writable(&self) -> io::Result<()> {
-        if self.read_only { Err(err(Errno::ROFS)) } else { Ok(()) }
+        if self.read_only {
+            Err(err(Errno::ROFS))
+        } else {
+            Ok(())
+        }
     }
 
     /// Read (or get from the cache) the IV of the directory `fd`.
@@ -168,13 +188,20 @@ impl Inner {
             }
             return Ok(name.to_vec());
         }
-        Ok(self.names.encrypt_and_hash_name(name, &dir.iv)?.into_bytes())
+        Ok(self
+            .names
+            .encrypt_and_hash_name(name, &dir.iv)?
+            .into_bytes())
     }
 
     fn root_ctx(&self) -> io::Result<DirCtx> {
         let fd = self.root.try_clone()?;
         let iv = self.dir_iv(fd.as_fd())?;
-        Ok(DirCtx { fd, iv, is_root: true })
+        Ok(DirCtx {
+            fd,
+            iv,
+            is_root: true,
+        })
     }
 
     /// Open the directory at the plaintext path `comps`.
@@ -184,7 +211,11 @@ impl Inner {
             let cname = self.enc_child(&ctx, c)?;
             let fd = sys::open_dir_path(ctx.fd.as_fd(), &cname)?;
             let iv = self.dir_iv(fd.as_fd())?;
-            ctx = DirCtx { fd, iv, is_root: false };
+            ctx = DirCtx {
+                fd,
+                iv,
+                is_root: false,
+            };
         }
         Ok(ctx)
     }
@@ -196,7 +227,11 @@ impl Inner {
             Some((last, parents)) => {
                 let dir = self.walk(parents)?;
                 let cname = self.enc_child(&dir, last)?;
-                Ok(Target::Child { dir, cname, name: last.to_vec() })
+                Ok(Target::Child {
+                    dir,
+                    cname,
+                    name: last.to_vec(),
+                })
             }
         }
     }
@@ -216,7 +251,13 @@ impl Inner {
     /// Create `hash.name` holding the full encrypted name (WriteLongNameAt).
     pub fn write_long_name(&self, dir: &DirCtx, hash: &[u8], name: &[u8]) -> io::Result<()> {
         let cname = self.names.encrypt_name(name, &dir.iv)?;
-        sys::write_new_file(dir.fd.as_fd(), &longname_file(hash), cname.as_bytes(), 0o444, false)
+        sys::write_new_file(
+            dir.fd.as_fd(),
+            &longname_file(hash),
+            cname.as_bytes(),
+            0o444,
+            false,
+        )
     }
 
     pub fn delete_long_name(&self, dirfd: BorrowedFd<'_>, hash: &[u8]) {
@@ -228,7 +269,10 @@ impl Inner {
     fn read_long_name(&self, dirfd: BorrowedFd<'_>, hash: &[u8]) -> io::Result<Vec<u8>> {
         let data = sys::read_small_file(dirfd, &longname_file(hash), LONGNAME_FILE_MAX)?;
         if data.is_empty() || data.len() > LONGNAME_FILE_MAX {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, format!("bad .name file size {}", data.len())));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("bad .name file size {}", data.len()),
+            ));
         }
         Ok(data)
     }
@@ -238,7 +282,9 @@ impl Inner {
         if self.plaintext_names || target.is_empty() {
             return target.to_vec();
         }
-        self.names.b64_encode(&self.content.encrypt_block(target, 0, None)).into_bytes()
+        self.names
+            .b64_encode(&self.content.encrypt_block(target, 0, None))
+            .into_bytes()
     }
 
     pub fn readlink_at(&self, dirfd: BorrowedFd<'_>, cname: &[u8]) -> io::Result<Vec<u8>> {
@@ -250,7 +296,10 @@ impl Inner {
         match data.map(|d| self.content.decrypt_block(&d, 0, None)) {
             Some(Ok(t)) => Ok(t),
             _ => {
-                log::warn!("Readlink {:?}: decrypting target failed", String::from_utf8_lossy(cname));
+                log::warn!(
+                    "Readlink {:?}: decrypting target failed",
+                    String::from_utf8_lossy(cname)
+                );
                 Err(err(Errno::IO))
             }
         }
@@ -260,7 +309,10 @@ impl Inner {
     pub fn plain_size(&self, dirfd: BorrowedFd<'_>, cname: &[u8], st: &Statx) -> u64 {
         match file_type(st.stx_mode as u32) {
             FileType::File => self.content.cipher_size_to_plain_size(st.stx_size),
-            FileType::Symlink => self.readlink_at(dirfd, cname).map(|t| t.len() as u64).unwrap_or(0),
+            FileType::Symlink => self
+                .readlink_at(dirfd, cname)
+                .map(|t| t.len() as u64)
+                .unwrap_or(0),
             _ => st.stx_size,
         }
     }
@@ -272,7 +324,8 @@ impl Inner {
     }
 
     fn mkdir_with_iv(&self, dir: &DirCtx, cname: &[u8], mode: u32) -> io::Result<()> {
-        let mkdir = || sys::retry(|| rustix::fs::mkdirat(dir.fd.as_fd(), cname, Mode::from_raw_mode(mode)));
+        let mkdir =
+            || sys::retry(|| rustix::fs::mkdirat(dir.fd.as_fd(), cname, Mode::from_raw_mode(mode)));
         if self.deterministic_names {
             return mkdir();
         }
@@ -305,7 +358,14 @@ impl Inner {
             return Err(err(Errno::LOOP));
         }
         let p = sys::proc_path(fd.as_fd(), b"");
-        sys::retry(|| rustix::fs::chmodat(CWD, p.as_c_str(), Mode::from_raw_mode(mode), AtFlags::empty()))
+        sys::retry(|| {
+            rustix::fs::chmodat(
+                CWD,
+                p.as_c_str(),
+                Mode::from_raw_mode(mode),
+                AtFlags::empty(),
+            )
+        })
     }
 
     fn list_names(dirfd: BorrowedFd<'_>) -> io::Result<Vec<Vec<u8>>> {
@@ -324,11 +384,19 @@ impl Inner {
     /// The gocryptfs.diriv dance from Rmdir: move the diriv out, rmdir, and
     /// delete it, so that the directory is never visible without its IV.
     fn rmdir_with_iv(&self, dir: &DirCtx, cname: &[u8]) -> io::Result<()> {
-        let dfd = sys::openat(dir.fd.as_fd(), cname, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW, 0)?;
+        let dfd = sys::openat(
+            dir.fd.as_fd(),
+            cname,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW,
+            0,
+        )?;
         let key = qino(&sys::fstatx(dfd.as_fd())?);
         let children = Self::list_names(dfd.as_fd())?;
         if children.is_empty() {
-            log::warn!("Rmdir: {:?}: {DIRIV_FILENAME} is missing", String::from_utf8_lossy(cname));
+            log::warn!(
+                "Rmdir: {:?}: {DIRIV_FILENAME} is missing",
+                String::from_utf8_lossy(cname)
+            );
             return sys::unlinkat(dir.fd.as_fd(), cname, AtFlags::REMOVEDIR);
         }
         if children.len() > 1 || children[0] != DIRIV_FILENAME.as_bytes() {
@@ -338,10 +406,14 @@ impl Inner {
         rand_bytes(&mut r);
         let tmp = format!("{DIRIV_FILENAME}.rmdir.{}", u64::from_be_bytes(r));
         let _g = self.diriv_lock.write().unwrap();
-        sys::retry(|| rustix::fs::renameat(dfd.as_fd(), DIRIV_FILENAME, dir.fd.as_fd(), tmp.as_str()))?;
+        sys::retry(|| {
+            rustix::fs::renameat(dfd.as_fd(), DIRIV_FILENAME, dir.fd.as_fd(), tmp.as_str())
+        })?;
         if let Err(e) = sys::unlinkat(dir.fd.as_fd(), cname, AtFlags::REMOVEDIR) {
             // Another file was created in the meantime: undo the rename.
-            if let Err(e2) = sys::retry(|| rustix::fs::renameat(dir.fd.as_fd(), tmp.as_str(), dfd.as_fd(), DIRIV_FILENAME)) {
+            if let Err(e2) = sys::retry(|| {
+                rustix::fs::renameat(dir.fd.as_fd(), tmp.as_str(), dfd.as_fd(), DIRIV_FILENAME)
+            }) {
                 log::warn!("Rmdir: rename rollback failed: {e2}");
             }
             return Err(e);
@@ -377,10 +449,11 @@ impl Inner {
             self.chmod_nofollow(dir.fd.as_fd(), &cname, orig_mode | 0o700)?;
         }
         let res = self.rmdir_with_iv(&dir, &cname);
-        if res.is_err() && perm_workaround {
-            if let Err(e) = self.chmod_nofollow(dir.fd.as_fd(), &cname, orig_mode) {
-                log::warn!("Rmdir: permWorkaround: rollback failed: {e}");
-            }
+        if res.is_err()
+            && perm_workaround
+            && let Err(e) = self.chmod_nofollow(dir.fd.as_fd(), &cname, orig_mode)
+        {
+            log::warn!("Rmdir: permWorkaround: rollback failed: {e}");
         }
         res?;
         if self.is_long(&cname) {
@@ -393,32 +466,57 @@ impl Inner {
 impl Volume {
     /// Open the volume in `cipherdir` with a password.
     pub fn open(cipherdir: impl AsRef<Path>, password: &[u8]) -> Result<Volume, Error> {
-        Volume::open_with(cipherdir, Unlock::Password(password), &VolumeOptions::default())
+        Volume::open_with(
+            cipherdir,
+            Unlock::Password(password),
+            &VolumeOptions::default(),
+        )
     }
 
     /// Open the volume in `cipherdir` with explicit options.
-    pub fn open_with(cipherdir: impl AsRef<Path>, unlock: Unlock<'_>, opts: &VolumeOptions) -> Result<Volume, Error> {
+    pub fn open_with(
+        cipherdir: impl AsRef<Path>,
+        unlock: Unlock<'_>,
+        opts: &VolumeOptions,
+    ) -> Result<Volume, Error> {
         let cipherdir = cipherdir.as_ref();
-        let conf_path = opts.config_path.clone().unwrap_or_else(|| cipherdir.join(CONF_FILENAME));
+        let conf_path = opts
+            .config_path
+            .clone()
+            .unwrap_or_else(|| cipherdir.join(CONF_FILENAME));
         let cf = ConfFile::load(&conf_path)?;
         let key = match unlock {
             Unlock::Password(p) => cf.decrypt_master_key(p)?,
             Unlock::MasterKey(k) => Zeroizing::new(*k),
         };
         let cipher = cf.content_cipher();
-        let iv_bits = if cipher == ContentCipher::XChaCha20Poly1305 { 192 } else { 128 };
+        let iv_bits = if cipher == ContentCipher::XChaCha20Poly1305 {
+            192
+        } else {
+            128
+        };
         let core = CryptoCore::new(&key[..], cipher, iv_bits, cf.has_flag(FLAG_HKDF));
-        let names = NameTransform::new(core.eme, opts.long_names, cf.long_name_max, cf.has_flag(FLAG_RAW64));
+        let names = NameTransform::new(
+            core.eme,
+            opts.long_names,
+            cf.long_name_max,
+            cf.has_flag(FLAG_RAW64),
+        );
         // The cipherdir itself may be a symlink, as in the reference.
-        let root = sys::retry(|| rustix::fs::open(cipherdir, OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty()))?;
+        let root = sys::retry(|| {
+            rustix::fs::open(
+                cipherdir,
+                OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+        })?;
         let mut prealloc = !opts.no_prealloc;
-        if prealloc {
-            if let Ok(sfs) = rustix::fs::fstatfs(&root) {
-                if sfs.f_type as i64 == BTRFS_SUPER_MAGIC {
-                    log::info!("Btrfs detected, forcing -noprealloc");
-                    prealloc = false;
-                }
-            }
+        if prealloc
+            && let Ok(sfs) = rustix::fs::fstatfs(&root)
+            && sfs.f_type == BTRFS_SUPER_MAGIC
+        {
+            log::info!("Btrfs detected, forcing -noprealloc");
+            prealloc = false;
         }
         let inner = Inner {
             root,
@@ -436,13 +534,19 @@ impl Volume {
         };
         // Fail early if the root diriv is missing or corrupt.
         inner.root_ctx()?;
-        Ok(Volume { inner: Arc::new(inner) })
+        Ok(Volume {
+            inner: Arc::new(inner),
+        })
     }
 
     /// Create a new volume in the existing empty directory `cipherdir`, like
     /// `gocryptfs -init`. Returns the master key so it can be shown to the
     /// user for safekeeping.
-    pub fn init(cipherdir: impl AsRef<Path>, password: &[u8], opts: &InitOptions) -> Result<Zeroizing<[u8; 32]>, Error> {
+    pub fn init(
+        cipherdir: impl AsRef<Path>,
+        password: &[u8],
+        opts: &InitOptions,
+    ) -> Result<Zeroizing<[u8; 32]>, Error> {
         let cipherdir = cipherdir.as_ref();
         if std::fs::read_dir(cipherdir)?.next().is_some() {
             return Err(Error::Io(io::Error::new(
@@ -453,7 +557,13 @@ impl Volume {
         let (cf, key) = config::create(opts, password)?;
         cf.write_file(&cipherdir.join(CONF_FILENAME))?;
         if !opts.plaintext_names && !opts.deterministic_names {
-            let root = sys::retry(|| rustix::fs::open(cipherdir, OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty()))?;
+            let root = sys::retry(|| {
+                rustix::fs::open(
+                    cipherdir,
+                    OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
+                    Mode::empty(),
+                )
+            })?;
             let mut iv = [0u8; DIRIV_LEN];
             rand_bytes(&mut iv);
             sys::write_new_file(root.as_fd(), DIRIV_FILENAME.as_bytes(), &iv, 0o444, true)?;
@@ -486,7 +596,11 @@ impl Volume {
                 if !inner.deterministic_names && cname == DIRIV_FILENAME.as_bytes() {
                     continue;
                 }
-                let ntype = if inner.long_names { names::name_type(&cname) } else { NameType::Normal };
+                let ntype = if inner.long_names {
+                    names::name_type(&cname)
+                } else {
+                    NameType::Normal
+                };
                 let enc_name = match ntype {
                     NameType::LongName => continue,
                     NameType::LongContent => match inner.read_long_name(dirfd, &cname) {
@@ -504,7 +618,10 @@ impl Volume {
                 match inner.names.decrypt_name(&enc_name, &ctx.iv) {
                     Ok(n) => n,
                     Err(e) => {
-                        log::warn!("Readdir: could not decrypt entry {:?}: {e}", String::from_utf8_lossy(&enc_name));
+                        log::warn!(
+                            "Readdir: could not decrypt entry {:?}: {e}",
+                            String::from_utf8_lossy(&enc_name)
+                        );
                         continue;
                     }
                 }
@@ -515,7 +632,10 @@ impl Volume {
                 Err(e) => return Err(e),
             };
             let size = inner.plain_size(dirfd, &cname, &st);
-            out.push(DirEntry { name: OsString::from_vec(name), metadata: metadata_from_statx(&st, size) });
+            out.push(DirEntry {
+                name: OsString::from_vec(name),
+                metadata: metadata_from_statx(&st, size),
+            });
         }
         Ok(out)
     }
@@ -527,7 +647,9 @@ impl Volume {
         let (dir, cname, name) = inner.child(path.as_ref(), Errno::EXIST)?;
         let mode = mode & 0o7777;
         if inner.plaintext_names {
-            return sys::retry(|| rustix::fs::mkdirat(dir.fd.as_fd(), cname.as_slice(), Mode::from_raw_mode(mode)));
+            return sys::retry(|| {
+                rustix::fs::mkdirat(dir.fd.as_fd(), cname.as_slice(), Mode::from_raw_mode(mode))
+            });
         }
         // We need write and execute permissions to create gocryptfs.diriv.
         let tmp_mode = mode | 0o700;
@@ -542,7 +664,12 @@ impl Volume {
             return Err(e);
         }
         if tmp_mode != mode {
-            let fd = sys::openat(dir.fd.as_fd(), &cname, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW, 0)?;
+            let fd = sys::openat(
+                dir.fd.as_fd(),
+                &cname,
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW,
+                0,
+            )?;
             // Keep a setgid bit inherited from the parent.
             let st = sys::fstatx(fd.as_fd())?;
             let new_mode = (st.stx_mode as u32 & 0o2000) | mode;
@@ -586,17 +713,35 @@ impl Volume {
         inner.check_writable()?;
         let (d1, c1, _) = inner.child(from, Errno::BUSY)?;
         let (d2, c2, n2) = inner.child(to, Errno::BUSY)?;
-        let flags = if noreplace { RenameFlags::NOREPLACE } else { RenameFlags::empty() };
-        let rename = || sys::retry(|| rustix::fs::renameat_with(d1.fd.as_fd(), c1.as_slice(), d2.fd.as_fd(), c2.as_slice(), flags));
+        let flags = if noreplace {
+            RenameFlags::NOREPLACE
+        } else {
+            RenameFlags::empty()
+        };
+        let rename = || {
+            sys::retry(|| {
+                rustix::fs::renameat_with(
+                    d1.fd.as_fd(),
+                    c1.as_slice(),
+                    d2.fd.as_fd(),
+                    c2.as_slice(),
+                    flags,
+                )
+            })
+        };
 
         // rename(2) of a file onto itself or onto another hard link of it does
         // nothing. Catch that here: the longname handling below would
         // otherwise delete the .name file of an entry that still exists.
         let s1 = sys::statx_at(d1.fd.as_fd(), &c1)?;
-        if let Ok(s2) = sys::statx_at(d2.fd.as_fd(), &c2) {
-            if qino(&s1) == qino(&s2) {
-                return if noreplace { Err(err(Errno::EXIST)) } else { Ok(()) };
-            }
+        if let Ok(s2) = sys::statx_at(d2.fd.as_fd(), &c2)
+            && qino(&s1) == qino(&s2)
+        {
+            return if noreplace {
+                Err(err(Errno::EXIST))
+            } else {
+                Ok(())
+            };
         }
         if inner.plaintext_names {
             return rename();
@@ -615,7 +760,19 @@ impl Volume {
         let mut res = rename();
         if let Err(e) = &res {
             // An "empty" target directory still contains gocryptfs.diriv.
-            if !noreplace && (is(e, Errno::NOTEMPTY) || is(e, Errno::EXIST)) && inner.remove_dir(to).is_ok() {
+            if !noreplace
+                && (is(e, Errno::NOTEMPTY) || is(e, Errno::EXIST))
+                && inner.remove_dir(to).is_ok()
+            {
+                // remove_dir() also deleted the target's .name file, which we
+                // planned to reuse. Recreate it, or the renamed entry would be
+                // invisible in listings. (The Go reference has this bug: a
+                // directory renamed onto an empty long-named directory
+                // vanishes from readdir and -fsck reports it.)
+                if long2 && name_file_existed {
+                    inner.write_long_name(&d2, &c2, &n2)?;
+                    name_file_existed = false;
+                }
                 res = rename();
             }
         }
@@ -641,7 +798,9 @@ impl Volume {
         if long {
             inner.write_long_name(&dir, &cname, &name)?;
         }
-        let res = sys::retry(|| rustix::fs::symlinkat(ctarget.as_slice(), dir.fd.as_fd(), cname.as_slice()));
+        let res = sys::retry(|| {
+            rustix::fs::symlinkat(ctarget.as_slice(), dir.fd.as_fd(), cname.as_slice())
+        });
         if res.is_err() && long {
             inner.delete_long_name(dir.fd.as_fd(), &cname);
         }
@@ -651,7 +810,9 @@ impl Volume {
     /// The decrypted target of the symlink `path`.
     pub fn read_link(&self, path: impl AsRef<Path>) -> io::Result<PathBuf> {
         let (dir, cname, _) = self.inner.child(path.as_ref(), Errno::INVAL)?;
-        Ok(PathBuf::from(OsString::from_vec(self.inner.readlink_at(dir.fd.as_fd(), &cname)?)))
+        Ok(PathBuf::from(OsString::from_vec(
+            self.inner.readlink_at(dir.fd.as_fd(), &cname)?,
+        )))
     }
 
     /// Create a hard link `link` to the file `original`.
@@ -660,11 +821,22 @@ impl Volume {
         inner.check_writable()?;
         let (d1, c1, _) = inner.child(original.as_ref(), Errno::PERM)?;
         let (d2, c2, n2) = inner.child(link.as_ref(), Errno::EXIST)?;
+        // Report a missing source before an existing target, as the kernel
+        // does by looking up the source first.
+        sys::statx_at(d1.fd.as_fd(), &c1)?;
         let long = inner.is_long(&c2);
         if long {
             inner.write_long_name(&d2, &c2, &n2)?;
         }
-        let res = sys::retry(|| rustix::fs::linkat(d1.fd.as_fd(), c1.as_slice(), d2.fd.as_fd(), c2.as_slice(), AtFlags::empty()));
+        let res = sys::retry(|| {
+            rustix::fs::linkat(
+                d1.fd.as_fd(),
+                c1.as_slice(),
+                d2.fd.as_fd(),
+                c2.as_slice(),
+                AtFlags::empty(),
+            )
+        });
         if res.is_err() && long {
             inner.delete_long_name(d2.fd.as_fd(), &c2);
         }
@@ -680,13 +852,22 @@ impl Volume {
     }
 
     /// chown without following symlinks. `None` leaves the id unchanged.
-    pub fn set_owner(&self, path: impl AsRef<Path>, uid: Option<u32>, gid: Option<u32>) -> io::Result<()> {
+    pub fn set_owner(
+        &self,
+        path: impl AsRef<Path>,
+        uid: Option<u32>,
+        gid: Option<u32>,
+    ) -> io::Result<()> {
         self.inner.check_writable()?;
         let t = self.inner.target(path.as_ref())?;
         let (dirfd, cname) = t.at();
-        let flags = if cname.is_empty() { AtFlags::EMPTY_PATH } else { AtFlags::SYMLINK_NOFOLLOW };
-        let uid = uid.map(|u| rustix::fs::Uid::from_raw(u));
-        let gid = gid.map(|g| rustix::fs::Gid::from_raw(g));
+        let flags = if cname.is_empty() {
+            AtFlags::EMPTY_PATH
+        } else {
+            AtFlags::SYMLINK_NOFOLLOW
+        };
+        let uid = uid.map(rustix::fs::Uid::from_raw);
+        let gid = gid.map(rustix::fs::Gid::from_raw);
         sys::retry(|| rustix::fs::chownat(dirfd, cname, uid, gid, flags))
     }
 
@@ -700,27 +881,40 @@ impl Volume {
     ) -> io::Result<()> {
         self.inner.check_writable()?;
         let t = self.inner.target(path.as_ref())?;
-        let times = rustix::fs::Timestamps { last_access: to_timespec(accessed), last_modification: to_timespec(modified) };
+        let times = rustix::fs::Timestamps {
+            last_access: to_timespec(accessed),
+            last_modification: to_timespec(modified),
+        };
         match &t {
             Target::Root(d) => {
                 let p = sys::proc_path(d.fd.as_fd(), b"");
                 sys::retry(|| rustix::fs::utimensat(CWD, p.as_c_str(), &times, AtFlags::empty()))
             }
-            Target::Child { dir, cname, .. } => {
-                sys::retry(|| rustix::fs::utimensat(dir.fd.as_fd(), cname.as_slice(), &times, AtFlags::SYMLINK_NOFOLLOW))
-            }
+            Target::Child { dir, cname, .. } => sys::retry(|| {
+                rustix::fs::utimensat(
+                    dir.fd.as_fd(),
+                    cname.as_slice(),
+                    &times,
+                    AtFlags::SYMLINK_NOFOLLOW,
+                )
+            }),
         }
     }
 
     /// Truncate or extend the file `path` to `size` bytes.
     pub fn set_len(&self, path: impl AsRef<Path>, size: u64) -> io::Result<()> {
-        self.open_file(path, crate::OpenOptions::new().read(true).write(true))?.set_len(size)
+        self.open_file(path, crate::OpenOptions::new().read(true).write(true))?
+            .set_len(size)
     }
 
     /// Statistics of the filesystem holding the ciphertext directory.
     pub fn statfs(&self) -> io::Result<StatFs> {
         let s = sys::retry(|| rustix::fs::fstatvfs(&self.inner.root))?;
-        let name_max = if self.inner.plaintext_names { s.f_namemax } else { NAME_MAX as u64 };
+        let name_max = if self.inner.plaintext_names {
+            s.f_namemax
+        } else {
+            NAME_MAX as u64
+        };
         Ok(StatFs {
             block_size: s.f_frsize,
             blocks: s.f_blocks,
@@ -745,9 +939,15 @@ impl Volume {
 
 fn to_timespec(t: Option<SystemTime>) -> rustix::fs::Timespec {
     match t {
-        None => rustix::fs::Timespec { tv_sec: 0, tv_nsec: rustix::fs::UTIME_OMIT },
+        None => rustix::fs::Timespec {
+            tv_sec: 0,
+            tv_nsec: rustix::fs::UTIME_OMIT,
+        },
         Some(t) => match t.duration_since(UNIX_EPOCH) {
-            Ok(d) => rustix::fs::Timespec { tv_sec: d.as_secs() as i64, tv_nsec: d.subsec_nanos() as _ },
+            Ok(d) => rustix::fs::Timespec {
+                tv_sec: d.as_secs() as i64,
+                tv_nsec: d.subsec_nanos() as _,
+            },
             Err(e) => {
                 let d = e.duration();
                 let mut sec = -(d.as_secs() as i64);
@@ -756,7 +956,10 @@ fn to_timespec(t: Option<SystemTime>) -> rustix::fs::Timespec {
                     sec -= 1;
                     nsec = 1_000_000_000 - nsec;
                 }
-                rustix::fs::Timespec { tv_sec: sec, tv_nsec: nsec as _ }
+                rustix::fs::Timespec {
+                    tv_sec: sec,
+                    tv_nsec: nsec as _,
+                }
             }
         },
     }

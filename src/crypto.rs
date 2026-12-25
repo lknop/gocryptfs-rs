@@ -28,7 +28,8 @@ const HKDF_INFO_XCHACHA_CONTENT: &[u8] = b"XChaCha20-Poly1305 file content encry
 fn hkdf_derive(masterkey: &[u8], info: &[u8], out_len: usize) -> Zeroizing<Vec<u8>> {
     let hk = Hkdf::<Sha256>::new(None, masterkey);
     let mut okm = Zeroizing::new(vec![0u8; out_len]);
-    hk.expand(info, &mut okm).expect("HKDF output length is valid");
+    hk.expand(info, &mut okm)
+        .expect("HKDF output length is valid");
     okm
 }
 
@@ -76,7 +77,10 @@ impl Aead {
     /// for GCM and XChaCha, before it for SIV), without the nonce.
     pub fn seal(&self, nonce: &[u8], plaintext: &[u8], aad: &[u8]) -> Vec<u8> {
         assert_eq!(nonce.len(), self.nonce_len(), "wrong nonce length");
-        let payload = Payload { msg: plaintext, aad };
+        let payload = Payload {
+            msg: plaintext,
+            aad,
+        };
         match self {
             Aead::Gcm128(c) => c.encrypt(nonce.try_into().expect("nonce length checked"), payload),
             Aead::Gcm96(c) => c.encrypt(nonce.try_into().expect("nonce length checked"), payload),
@@ -84,7 +88,8 @@ impl Aead {
             Aead::Siv(key) => {
                 // As in internal/siv_aead: the nonce is passed as the last
                 // associated data element (RFC 5297 section 3).
-                let mut siv = aes_siv::siv::Aes256Siv::new((&key[..]).try_into().expect("64-byte key"));
+                let mut siv =
+                    aes_siv::siv::Aes256Siv::new((&key[..]).try_into().expect("64-byte key"));
                 siv.encrypt([aad, nonce], plaintext)
             }
         }
@@ -96,13 +101,17 @@ impl Aead {
         if nonce.len() != self.nonce_len() || ciphertext.len() < AUTH_TAG_LEN {
             return Err(AuthError);
         }
-        let payload = Payload { msg: ciphertext, aad };
+        let payload = Payload {
+            msg: ciphertext,
+            aad,
+        };
         match self {
             Aead::Gcm128(c) => c.decrypt(nonce.try_into().expect("nonce length checked"), payload),
             Aead::Gcm96(c) => c.decrypt(nonce.try_into().expect("nonce length checked"), payload),
             Aead::XChaCha(c) => c.decrypt(nonce.try_into().expect("nonce length checked"), payload),
             Aead::Siv(key) => {
-                let mut siv = aes_siv::siv::Aes256Siv::new((&key[..]).try_into().expect("64-byte key"));
+                let mut siv =
+                    aes_siv::siv::Aes256Siv::new((&key[..]).try_into().expect("64-byte key"));
                 siv.decrypt([aad, nonce], ciphertext)
             }
         }
@@ -118,7 +127,9 @@ pub(crate) struct Eme {
 
 impl Eme {
     pub fn new(key: &[u8]) -> Eme {
-        Eme { bc: Aes256::new_from_slice(key).expect("EME key must be 32 bytes") }
+        Eme {
+            bc: Aes256::new_from_slice(key).expect("EME key must be 32 bytes"),
+        }
     }
 
     pub fn encrypt(&self, tweak: &[u8; 16], data: &[u8]) -> Vec<u8> {
@@ -154,9 +165,12 @@ impl Eme {
     }
 
     fn transform(&self, tweak: &[u8; 16], p: &[u8], encrypt: bool) -> Vec<u8> {
-        assert!(p.len() % 16 == 0, "EME input must be a multiple of 16 bytes");
+        assert!(
+            p.len() % 16 == 0,
+            "EME input must be a multiple of 16 bytes"
+        );
         let m = p.len() / 16;
-        assert!(m >= 1 && m <= 16 * 8, "EME operates on 1 to 128 blocks");
+        assert!((1..=16 * 8).contains(&m), "EME operates on 1 to 128 blocks");
 
         // L table: L_0 = 2 * AESenc(K; 0), L_i = 2 * L_{i-1}
         let mut l_table = Vec::with_capacity(m);

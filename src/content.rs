@@ -78,9 +78,12 @@ pub(crate) struct ContentEnc {
 impl ContentEnc {
     pub fn new(aead: Aead) -> ContentEnc {
         let iv_len = aead.nonce_len();
-        ContentEnc { cipher_bs: PLAIN_BS + iv_len as u64 + AUTH_TAG_LEN as u64, iv_len, aead }
+        ContentEnc {
+            cipher_bs: PLAIN_BS + iv_len as u64 + AUTH_TAG_LEN as u64,
+            iv_len,
+            aead,
+        }
     }
-
 
     pub fn block_overhead(&self) -> u64 {
         self.cipher_bs - PLAIN_BS
@@ -111,15 +114,24 @@ impl ContentEnc {
             return Ok(vec![0u8; PLAIN_BS as usize]);
         }
         if ciphertext.len() < self.iv_len {
-            return Err(CorruptBlock { block_no, reason: "block is too short" });
+            return Err(CorruptBlock {
+                block_no,
+                reason: "block is too short",
+            });
         }
         let (nonce, rest) = ciphertext.split_at(self.iv_len);
         if nonce.iter().all(|&b| b == 0) {
-            return Err(CorruptBlock { block_no, reason: "all-zero nonce" });
+            return Err(CorruptBlock {
+                block_no,
+                reason: "all-zero nonce",
+            });
         }
         self.aead
             .open(nonce, rest, &Self::concat_ad(block_no, file_id))
-            .map_err(|_| CorruptBlock { block_no, reason: "authentication failed" })
+            .map_err(|_| CorruptBlock {
+                block_no,
+                reason: "authentication failed",
+            })
     }
 
     /// Decrypt consecutive blocks. On failure, returns the plaintext of the
@@ -132,13 +144,22 @@ impl ContentEnc {
     ) -> Result<Vec<u8>, CorruptBlock> {
         let mut out = Vec::with_capacity(ciphertext.len());
         for (i, block) in ciphertext.chunks(self.cipher_bs as usize).enumerate() {
-            out.extend_from_slice(&self.decrypt_block(block, first_block_no + i as u64, Some(file_id))?);
+            out.extend_from_slice(&self.decrypt_block(
+                block,
+                first_block_no + i as u64,
+                Some(file_id),
+            )?);
         }
         Ok(out)
     }
 
     /// Encrypt one block with a fresh random nonce. Output: nonce || ciphertext.
-    pub fn encrypt_block(&self, plaintext: &[u8], block_no: u64, file_id: Option<&FileId>) -> Vec<u8> {
+    pub fn encrypt_block(
+        &self,
+        plaintext: &[u8],
+        block_no: u64,
+        file_id: Option<&FileId>,
+    ) -> Vec<u8> {
         if plaintext.is_empty() {
             return Vec::new();
         }
@@ -154,16 +175,26 @@ impl ContentEnc {
         file_id: Option<&FileId>,
         nonce: &[u8],
     ) -> Vec<u8> {
-        let sealed = self.aead.seal(nonce, plaintext, &Self::concat_ad(block_no, file_id));
+        let sealed = self
+            .aead
+            .seal(nonce, plaintext, &Self::concat_ad(block_no, file_id));
         let mut out = Vec::with_capacity(nonce.len() + sealed.len());
         out.extend_from_slice(nonce);
         out.extend_from_slice(&sealed);
-        debug_assert_eq!(out.len() as u64, plaintext.len() as u64 + self.block_overhead());
+        debug_assert_eq!(
+            out.len() as u64,
+            plaintext.len() as u64 + self.block_overhead()
+        );
         out
     }
 
     /// Encrypt consecutive plaintext blocks into one contiguous buffer.
-    pub fn encrypt_blocks(&self, blocks: &[Vec<u8>], first_block_no: u64, file_id: &FileId) -> Vec<u8> {
+    pub fn encrypt_blocks(
+        &self,
+        blocks: &[Vec<u8>],
+        first_block_no: u64,
+        file_id: &FileId,
+    ) -> Vec<u8> {
         let mut nonces = vec![0u8; self.iv_len * blocks.len()];
         rand_bytes(&mut nonces);
         let mut out = Vec::with_capacity(blocks.len() * self.cipher_bs as usize);
@@ -172,7 +203,12 @@ impl ContentEnc {
                 continue;
             }
             let nonce = &nonces[i * self.iv_len..(i + 1) * self.iv_len];
-            out.extend_from_slice(&self.encrypt_block_nonce(b, first_block_no + i as u64, Some(file_id), nonce));
+            out.extend_from_slice(&self.encrypt_block_nonce(
+                b,
+                first_block_no + i as u64,
+                Some(file_id),
+                nonce,
+            ));
         }
         out
     }
@@ -233,7 +269,11 @@ impl ContentEnc {
             let block_no = Self::plain_off_to_block_no(offset);
             let skip = offset - block_no * PLAIN_BS;
             let len = length.min(PLAIN_BS - skip);
-            blocks.push(IntraBlock { block_no, skip, length: len });
+            blocks.push(IntraBlock {
+                block_no,
+                skip,
+                length: len,
+            });
             offset += len;
             length -= len;
         }
@@ -281,7 +321,10 @@ mod tests {
         assert_eq!(x.plain_size_to_cipher_size(5000), 5098);
         for c in [&gcm, &x] {
             for p in [0u64, 1, 4095, 4096, 4097, 5000, 8192, 1_000_000] {
-                assert_eq!(c.cipher_size_to_plain_size(c.plain_size_to_cipher_size(p)), p);
+                assert_eq!(
+                    c.cipher_size_to_plain_size(c.plain_size_to_cipher_size(p)),
+                    p
+                );
             }
         }
     }

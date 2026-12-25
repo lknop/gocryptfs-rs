@@ -69,17 +69,21 @@ impl Volume {
             return Ok(v);
         }
         // Old filesystems stored xattr values base64-encoded.
-        if let Some(raw) = self.inner.names.b64_decode(cdata) {
-            if let Ok(v) = content.decrypt_block(&raw, 0, None) {
-                return Ok(v);
-            }
+        if let Some(raw) = self.inner.names.b64_decode(cdata)
+            && let Ok(v) = content.decrypt_block(&raw, 0, None)
+        {
+            return Ok(v);
         }
         log::warn!("GetXAttr: could not decrypt value");
         Err(err(Errno::IO))
     }
 
     /// Read the extended attribute `name`. `ENODATA` if it does not exist.
-    pub fn get_xattr(&self, path: impl AsRef<Path>, name: impl AsRef<OsStr>) -> io::Result<Vec<u8>> {
+    pub fn get_xattr(
+        &self,
+        path: impl AsRef<Path>,
+        name: impl AsRef<OsStr>,
+    ) -> io::Result<Vec<u8>> {
         let name = name.as_ref().as_bytes();
         // Like a gocryptfs mount without -suid.
         if name == CAPABILITY {
@@ -117,8 +121,16 @@ impl Volume {
         let (cname, cdata) = if is_acl(name) {
             (name.to_vec(), value.to_vec())
         } else {
-            let cdata = if value.is_empty() { Vec::new() } else { self.inner.content.encrypt_block(value, 0, None) };
-            (self.encrypt_xattr_name(name).map_err(|_| err(Errno::INVAL))?, cdata)
+            let cdata = if value.is_empty() {
+                Vec::new()
+            } else {
+                self.inner.content.encrypt_block(value, 0, None)
+            };
+            (
+                self.encrypt_xattr_name(name)
+                    .map_err(|_| err(Errno::INVAL))?,
+                cdata,
+            )
         };
         let cname = CString::new(cname).map_err(|_| err(Errno::INVAL))?;
         sys::retry(|| rustix::fs::lsetxattr(p.as_c_str(), cname.as_c_str(), &cdata, f))
@@ -130,7 +142,12 @@ impl Volume {
         let name = name.as_ref().as_bytes();
         let t = self.inner.target(path.as_ref())?;
         let p = xattr_path(&t);
-        let cname = if is_acl(name) { name.to_vec() } else { self.encrypt_xattr_name(name).map_err(|_| err(Errno::INVAL))? };
+        let cname = if is_acl(name) {
+            name.to_vec()
+        } else {
+            self.encrypt_xattr_name(name)
+                .map_err(|_| err(Errno::INVAL))?
+        };
         let cname = CString::new(cname).map_err(|_| err(Errno::INVAL))?;
         sys::retry(|| rustix::fs::lremovexattr(p.as_c_str(), cname.as_c_str()))
     }
@@ -163,10 +180,16 @@ impl Volume {
             };
             match self.inner.names.decrypt_xattr_name(enc) {
                 Ok(name) if is_acl(&name) => {
-                    log::warn!("ListXAttr: ignoring deprecated encrypted ACL {:?}", String::from_utf8_lossy(cname));
+                    log::warn!(
+                        "ListXAttr: ignoring deprecated encrypted ACL {:?}",
+                        String::from_utf8_lossy(cname)
+                    );
                 }
                 Ok(name) => out.push(OsString::from_vec(name)),
-                Err(e) => log::warn!("ListXAttr: invalid xattr name {:?}: {e}", String::from_utf8_lossy(cname)),
+                Err(e) => log::warn!(
+                    "ListXAttr: invalid xattr name {:?}: {e}",
+                    String::from_utf8_lossy(cname)
+                ),
             }
         }
         Ok(out)

@@ -55,7 +55,9 @@ mod b64bytes {
         let s: Option<String> = Option::deserialize(d)?;
         match s {
             None => Ok(Vec::new()),
-            Some(s) => STANDARD.decode(s.as_bytes()).map_err(serde::de::Error::custom),
+            Some(s) => STANDARD
+                .decode(s.as_bytes())
+                .map_err(serde::de::Error::custom),
         }
     }
 }
@@ -79,7 +81,13 @@ impl ScryptKdf {
     fn new(log_n: u8) -> ScryptKdf {
         let mut salt = vec![0u8; KEY_LEN];
         rand_bytes(&mut salt);
-        ScryptKdf { salt, n: 1 << log_n, r: 8, p: 1, key_len: KEY_LEN as u32 }
+        ScryptKdf {
+            salt,
+            n: 1 << log_n,
+            r: 8,
+            p: 1,
+            key_len: KEY_LEN as u32,
+        }
     }
 
     fn validate(&self) -> Result<(), Error> {
@@ -88,20 +96,35 @@ impl ScryptKdf {
             return bad("scryptn below 10 is too low to make sense".into());
         }
         if !self.n.is_power_of_two() {
-            return bad(format!("scrypt parameter N={} is not a power of two", self.n));
+            return bad(format!(
+                "scrypt parameter N={} is not a power of two",
+                self.n
+            ));
         }
         if self.r < SCRYPT_MIN_R {
-            return bad(format!("scrypt parameter R below minimum: value={}, min={SCRYPT_MIN_R}", self.r));
+            return bad(format!(
+                "scrypt parameter R below minimum: value={}, min={SCRYPT_MIN_R}",
+                self.r
+            ));
         }
         if self.p < SCRYPT_MIN_P {
-            return bad(format!("scrypt parameter P below minimum: value={}, min={SCRYPT_MIN_P}", self.p));
+            return bad(format!(
+                "scrypt parameter P below minimum: value={}, min={SCRYPT_MIN_P}",
+                self.p
+            ));
         }
         if self.salt.len() < SCRYPT_MIN_SALT_LEN {
-            return bad(format!("scrypt salt length below minimum: value={}", self.salt.len()));
+            return bad(format!(
+                "scrypt salt length below minimum: value={}",
+                self.salt.len()
+            ));
         }
         // The reference accepts KeyLen >= 32 here but then requires exactly 32.
         if self.key_len as usize != KEY_LEN {
-            return bad(format!("scrypt parameter KeyLen={} is not {KEY_LEN}", self.key_len));
+            return bad(format!(
+                "scrypt parameter KeyLen={} is not {KEY_LEN}",
+                self.key_len
+            ));
         }
         Ok(())
     }
@@ -150,8 +173,8 @@ impl ConfFile {
         if js.is_empty() {
             return Err(Error::InvalidConfig("config file is empty".into()));
         }
-        let cf: ConfFile =
-            serde_json::from_slice(&js).map_err(|e| Error::InvalidConfig(format!("parsing config file: {e}")))?;
+        let cf: ConfFile = serde_json::from_slice(&js)
+            .map_err(|e| Error::InvalidConfig(format!("parsing config file: {e}")))?;
         cf.validate()?;
         Ok(cf)
     }
@@ -170,7 +193,10 @@ impl ConfFile {
     pub fn validate(&self) -> Result<(), Error> {
         let bad = |m: &str| Err(Error::InvalidConfig(m.to_string()));
         if self.version != CURRENT_VERSION {
-            return Err(Error::InvalidConfig(format!("unsupported on-disk format {}", self.version)));
+            return Err(Error::InvalidConfig(format!(
+                "unsupported on-disk format {}",
+                self.version
+            )));
         }
         self.scrypt_object.validate()?;
         for f in &self.feature_flags {
@@ -197,9 +223,17 @@ impl ConfFile {
             return bad("AES-GCM requires GCMIV128 feature flag");
         }
         if has(FLAG_PLAINTEXT_NAMES) {
-            for f in [FLAG_EME_NAMES, FLAG_DIRIV, FLAG_LONG_NAMES, FLAG_RAW64, FLAG_LONG_NAME_MAX] {
+            for f in [
+                FLAG_EME_NAMES,
+                FLAG_DIRIV,
+                FLAG_LONG_NAMES,
+                FLAG_RAW64,
+                FLAG_LONG_NAME_MAX,
+            ] {
                 if has(f) {
-                    return Err(Error::InvalidConfig(format!("PlaintextNames conflicts with {f} feature flag")));
+                    return Err(Error::InvalidConfig(format!(
+                        "PlaintextNames conflicts with {f} feature flag"
+                    )));
                 }
             }
         }
@@ -240,10 +274,15 @@ impl ConfFile {
         }
         let hash = self.scrypt_object.derive_key(password)?;
         let ce = self.key_encrypter(&hash);
-        let key = ce.decrypt_block(&self.encrypted_key, 0, None).map_err(|_| Error::WrongPassword)?;
+        let key = ce
+            .decrypt_block(&self.encrypted_key, 0, None)
+            .map_err(|_| Error::WrongPassword)?;
         let key = Zeroizing::new(key);
         if key.len() != KEY_LEN {
-            return Err(Error::InvalidConfig(format!("master key has {} bytes, not {KEY_LEN}", key.len())));
+            return Err(Error::InvalidConfig(format!(
+                "master key has {} bytes, not {KEY_LEN}",
+                key.len()
+            )));
         }
         let mut out = Zeroizing::new([0u8; KEY_LEN]);
         out.copy_from_slice(&key);
@@ -251,7 +290,12 @@ impl ConfFile {
     }
 
     /// Encrypt `key` with `password`, using fresh scrypt parameters.
-    pub fn encrypt_key(&mut self, key: &[u8; KEY_LEN], password: &[u8], log_n: u8) -> Result<(), Error> {
+    pub fn encrypt_key(
+        &mut self,
+        key: &[u8; KEY_LEN],
+        password: &[u8],
+        log_n: u8,
+    ) -> Result<(), Error> {
         self.scrypt_object = ScryptKdf::new(log_n);
         let hash = self.scrypt_object.derive_key(password)?;
         let ce = self.key_encrypter(&hash);
@@ -264,7 +308,8 @@ impl ConfFile {
         let mut out = Vec::new();
         let fmt = serde_json::ser::PrettyFormatter::with_indent(b"\t");
         let mut ser = serde_json::Serializer::with_formatter(&mut out, fmt);
-        self.serialize(&mut ser).expect("config serialization cannot fail");
+        self.serialize(&mut ser)
+            .expect("config serialization cannot fail");
         out.push(b'\n');
         out
     }
@@ -276,7 +321,11 @@ impl ConfFile {
         self.validate()?;
         let mut tmp = path.as_os_str().to_owned();
         tmp.push(".tmp");
-        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o400).open(&tmp)?;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o400)
+            .open(&tmp)?;
         f.write_all(&self.to_json())?;
         if let Err(e) = f.sync_all() {
             log::warn!("Warning: fsync failed: {e}");
@@ -325,7 +374,10 @@ impl Default for InitOptions {
 }
 
 /// Build a config like `configfile.Create`. Returns it with the master key.
-pub(crate) fn create(opts: &InitOptions, password: &[u8]) -> Result<(ConfFile, Zeroizing<[u8; KEY_LEN]>), Error> {
+pub(crate) fn create(
+    opts: &InitOptions,
+    password: &[u8],
+) -> Result<(ConfFile, Zeroizing<[u8; KEY_LEN]>), Error> {
     let mut cf = ConfFile {
         creator: opts.creator.clone(),
         encrypted_key: Vec::new(),
@@ -336,10 +388,14 @@ pub(crate) fn create(opts: &InitOptions, password: &[u8]) -> Result<(ConfFile, Z
         long_name_max: 0,
     };
     if opts.xchacha && opts.aessiv {
-        return Err(Error::InvalidConfig("xchacha and aessiv are mutually exclusive".into()));
+        return Err(Error::InvalidConfig(
+            "xchacha and aessiv are mutually exclusive".into(),
+        ));
     }
     if opts.long_name_max != 0 && opts.long_name_max < 62 {
-        return Err(Error::InvalidConfig("long_name_max must be at least 62".into()));
+        return Err(Error::InvalidConfig(
+            "long_name_max must be at least 62".into(),
+        ));
     }
     cf.set_flag(FLAG_HKDF);
     if opts.xchacha {
@@ -377,9 +433,15 @@ pub(crate) fn create(opts: &InitOptions, password: &[u8]) -> Result<(ConfFile, Z
 /// Parse a master key in the format gocryptfs prints it
 /// (`ed7f6d83-40cce86c-...`, dashes and whitespace optional).
 pub fn parse_master_key(s: &str) -> Result<Zeroizing<[u8; KEY_LEN]>, Error> {
-    let hex: String = s.chars().filter(|c| !c.is_whitespace() && *c != '-').collect();
+    let hex: String = s
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '-')
+        .collect();
     if hex.len() != KEY_LEN * 2 || !hex.is_ascii() {
-        return Err(Error::InvalidConfig(format!("master key must be {} hex digits", KEY_LEN * 2)));
+        return Err(Error::InvalidConfig(format!(
+            "master key must be {} hex digits",
+            KEY_LEN * 2
+        )));
     }
     let mut key = Zeroizing::new([0u8; KEY_LEN]);
     for i in 0..KEY_LEN {

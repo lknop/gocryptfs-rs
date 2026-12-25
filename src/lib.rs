@@ -99,7 +99,9 @@ impl From<Error> for io::Error {
     fn from(e: Error) -> Self {
         match e {
             Error::Io(e) => e,
-            Error::WrongPassword => io::Error::new(io::ErrorKind::PermissionDenied, "password incorrect"),
+            Error::WrongPassword => {
+                io::Error::new(io::ErrorKind::PermissionDenied, "password incorrect")
+            }
             other => io::Error::new(io::ErrorKind::InvalidData, other.to_string()),
         }
     }
@@ -129,7 +131,12 @@ pub struct VolumeOptions {
 
 impl Default for VolumeOptions {
     fn default() -> Self {
-        VolumeOptions { config_path: None, read_only: false, long_names: true, no_prealloc: false }
+        VolumeOptions {
+            config_path: None,
+            read_only: false,
+            long_names: true,
+            no_prealloc: false,
+        }
     }
 }
 
@@ -222,7 +229,14 @@ impl Default for OpenOptions {
 impl OpenOptions {
     /// Read-only, no creation, mode 0o644 for new files (before the umask).
     pub fn new() -> OpenOptions {
-        OpenOptions { read: true, write: false, create: false, create_new: false, truncate: false, mode: 0o644 }
+        OpenOptions {
+            read: true,
+            write: false,
+            create: false,
+            create_new: false,
+            truncate: false,
+            mode: 0o644,
+        }
     }
     pub fn read(&mut self, v: bool) -> &mut Self {
         self.read = v;

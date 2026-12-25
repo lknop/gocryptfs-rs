@@ -25,13 +25,30 @@ pub(crate) fn retry<T>(mut f: impl FnMut() -> rustix::io::Result<T>) -> io::Resu
     }
 }
 
-pub(crate) fn openat(dirfd: BorrowedFd<'_>, name: &[u8], flags: OFlags, mode: u32) -> io::Result<OwnedFd> {
-    retry(|| rustix::fs::openat(dirfd, name, flags | OFlags::CLOEXEC, Mode::from_raw_mode(mode)))
+pub(crate) fn openat(
+    dirfd: BorrowedFd<'_>,
+    name: &[u8],
+    flags: OFlags,
+    mode: u32,
+) -> io::Result<OwnedFd> {
+    retry(|| {
+        rustix::fs::openat(
+            dirfd,
+            name,
+            flags | OFlags::CLOEXEC,
+            Mode::from_raw_mode(mode),
+        )
+    })
 }
 
 /// Open a directory below `dirfd` as an `O_PATH` handle, refusing symlinks.
 pub(crate) fn open_dir_path(dirfd: BorrowedFd<'_>, name: &[u8]) -> io::Result<OwnedFd> {
-    match openat(dirfd, name, OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW, 0) {
+    match openat(
+        dirfd,
+        name,
+        OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW,
+        0,
+    ) {
         Err(e) if e.raw_os_error() == Some(Errno::LOOP.raw_os_error()) => Err(err(Errno::NOTDIR)),
         r => r,
     }
@@ -45,8 +62,17 @@ pub(crate) fn open_dir_read(dirfd: BorrowedFd<'_>) -> io::Result<OwnedFd> {
 
 /// Read a small file below `dirfd` without following symlinks. Reads at most
 /// `max + 1` bytes so callers can detect oversized files.
-pub(crate) fn read_small_file(dirfd: BorrowedFd<'_>, name: &[u8], max: usize) -> io::Result<Vec<u8>> {
-    let fd = openat(dirfd, name, OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK, 0)?;
+pub(crate) fn read_small_file(
+    dirfd: BorrowedFd<'_>,
+    name: &[u8],
+    max: usize,
+) -> io::Result<Vec<u8>> {
+    let fd = openat(
+        dirfd,
+        name,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK,
+        0,
+    )?;
     let mut buf = vec![0u8; max + 1];
     let n = pread_full(fd.as_fd(), &mut buf, 0)?;
     buf.truncate(n);
@@ -62,8 +88,19 @@ pub(crate) fn write_new_file(
     mode: u32,
     fsync: bool,
 ) -> io::Result<()> {
-    let fd = openat(dirfd, name, OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW, mode)?;
-    let res = pwrite_all(fd.as_fd(), data, 0).and_then(|_| if fsync { retry(|| rustix::fs::fsync(&fd)) } else { Ok(()) });
+    let fd = openat(
+        dirfd,
+        name,
+        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW,
+        mode,
+    )?;
+    let res = pwrite_all(fd.as_fd(), data, 0).and_then(|_| {
+        if fsync {
+            retry(|| rustix::fs::fsync(&fd))
+        } else {
+            Ok(())
+        }
+    });
     drop(fd);
     if res.is_err() {
         let _ = unlinkat(dirfd, name, AtFlags::empty());
@@ -81,7 +118,14 @@ pub(crate) fn statx_at(dirfd: BorrowedFd<'_>, name: &[u8]) -> io::Result<Statx> 
     if name.is_empty() {
         flags |= AtFlags::EMPTY_PATH;
     }
-    retry(|| rustix::fs::statx(dirfd, name, flags, StatxFlags::BASIC_STATS | StatxFlags::BTIME))
+    retry(|| {
+        rustix::fs::statx(
+            dirfd,
+            name,
+            flags,
+            StatxFlags::BASIC_STATS | StatxFlags::BTIME,
+        )
+    })
 }
 
 pub(crate) fn fstatx(fd: BorrowedFd<'_>) -> io::Result<Statx> {
@@ -106,7 +150,10 @@ pub(crate) fn pwrite_all(fd: BorrowedFd<'_>, buf: &[u8], off: u64) -> io::Result
     while done < buf.len() {
         let n = retry(|| rustix::io::pwrite(fd, &buf[done..], off + done as u64))?;
         if n == 0 {
-            return Err(io::Error::new(io::ErrorKind::WriteZero, "pwrite wrote 0 bytes"));
+            return Err(io::Error::new(
+                io::ErrorKind::WriteZero,
+                "pwrite wrote 0 bytes",
+            ));
         }
         done += n;
     }
