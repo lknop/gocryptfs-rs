@@ -10,6 +10,10 @@ The on-disk format and behaviour are ported from the Go implementation
 is the reference. A volume written by this library can be mounted by
 gocryptfs and vice versa.
 
+**Status:** young and not independently audited. It is tested against the
+real gocryptfs as described under [Testing](#testing); use copies of
+important data until you trust it.
+
 ```rust
 use gocryptfs::{OpenOptions, Volume};
 
@@ -30,9 +34,13 @@ mount would return (`raw_os_error()`), so they map directly to protocol
 status codes.
 
 - `Volume::open`, `open_with` (password or master key, read-only, `-noprealloc`,
-  custom config path), `Volume::init` (like `gocryptfs -init`), `parse_master_key`
+  custom config path), `Volume::init` (like `gocryptfs -init`),
+  `parse_master_key`, `format_master_key`
 - `metadata`, `read_dir` (entries with metadata), `statfs`
-- `open_file` → `File::{read_at, write_at, set_len, len, metadata, sync_all, sync_data}`
+- `open_file` → `File::{read_at, write_at, set_len, len, metadata, sync_all,
+  sync_data, set_times, set_permissions}` and the xattr calls
+- `open_dir` → `Dir::{read_dir, metadata, set_times, set_permissions}`, the
+  xattr calls, and `get_child_xattr`/`list_child_xattr` for its entries
 - `create_dir`, `remove_dir`, `remove_file`, `rename`, `rename_noreplace`
 - `symlink`, `read_link`, `hard_link`
 - `set_permissions`, `set_owner`, `set_times`, `set_len`
@@ -42,6 +50,9 @@ status codes.
 `Volume` is `Clone + Send + Sync`; share it between threads. Reads and writes
 on the same inode are serialized like in gocryptfs (also across hard links),
 so concurrent clients cannot tear blocks.
+
+`File` and `Dir` hold an open descriptor, so they keep working on their file or
+directory after it is renamed, which handle-based protocols such as SMB need.
 
 ## Supported volumes
 
@@ -68,12 +79,23 @@ instead), `-sharedstorage`, `-badname`, macOS Unicode normalization.
   computes final modes itself.
 - **Holes:** writes past the end of the file create holes like the
   reference; zero-length writes do nothing.
+- **Full disks:** space is reserved with `fallocate` before each write, as in
+  gocryptfs, so running out of space fails the write and leaves stored data
+  intact. Not on btrfs (as in gocryptfs) or filesystems without `fallocate`.
+- **Keys** are overwritten in memory when a `Volume` is dropped.
 
 ## Testing
 
 - `cargo test`: unit tests (EME known-answer vectors, size math), the example
   volumes from the gocryptfs repo (`tests/fixtures`) opened by password and by
   master key, and model-based tests on fresh volumes of every flavour.
+- `tests/interop.rs` (part of `cargo test`; needs `gocryptfs` in `PATH` or
+  `$GOCRYPTFS`, but no FUSE): writes with this library, then has
+  `gocryptfs -fsck` check the result: resizes at every block boundary, long
+  names, the 255-byte name limit, every volume flavour, damaged files,
+  renames over existing files, concurrent writers through hard links. With
+  `$SMALL_FS` pointing at a small filesystem it also fills the disk and checks
+  that nothing stored is lost.
 - `examples/gcfs.rs` with `scripts/crosscheck.sh`: on a machine with FUSE and
   the reference gocryptfs, Rust and gocryptfs create, fill and fuzz volumes of
   every flavour and check each other's work: through real mounts, with
