@@ -1,0 +1,32 @@
+[package]
+name = "gocryptfs-rs"
+version = "0.1.0"
+edition = "2024"
+description = "In-process access to gocryptfs encrypted directories, without FUSE"
+license = "MIT"
+
+[lib]
+name = "gocryptfs"
+
+[dependencies]
+aes = "0.9.4"
+aes-gcm = "0.11.1"
+aes-siv = "0.8.0"
+base64 = "0.23.1"
+chacha20poly1305 = "0.11.0"
+getrandom = "0.4.4"
+hkdf = "0.13.0"
+log = "0.4.35"
+rustix = { version = "1.1.7", features = ["fs", "process"] }
+scrypt = "0.12.0"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.11.3"
+zeroize = "1.9.2"
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+# scrypt with N=2^16 is very slow unoptimized; keep tests fast.
+[profile.dev.package."*"]
+opt-level = 3
