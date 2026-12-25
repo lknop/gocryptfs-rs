@@ -40,7 +40,7 @@ fn xattr_path(t: &Target) -> CString {
 fn get_raw(path: &CString, name: &[u8]) -> io::Result<Vec<u8>> {
     let name = CString::new(name).map_err(|_| err(Errno::INVAL))?;
     loop {
-        let size = sys::retry(|| rustix::fs::lgetxattr(path.as_c_str(), name.as_c_str(), &mut [0u8; 0][..]))?;
+        let size = sys::retry(|| rustix::fs::lgetxattr_query(path.as_c_str(), name.as_c_str()))?;
         let mut buf = vec![0u8; size];
         match sys::retry(|| rustix::fs::lgetxattr(path.as_c_str(), name.as_c_str(), &mut buf[..])) {
             Ok(n) => {
@@ -141,7 +141,7 @@ impl Volume {
         let t = self.inner.target(path.as_ref())?;
         let p = xattr_path(&t);
         let raw = loop {
-            let size = sys::retry(|| rustix::fs::llistxattr(p.as_c_str(), &mut [0u8; 0][..]))?;
+            let size = sys::retry(|| rustix::fs::llistxattr_query(p.as_c_str()))?;
             let mut buf = vec![0u8; size];
             match sys::retry(|| rustix::fs::llistxattr(p.as_c_str(), &mut buf[..])) {
                 Ok(n) => {

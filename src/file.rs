@@ -363,6 +363,10 @@ impl File {
         if !self.writable {
             return Err(err(Errno::BADF));
         }
+        // Like pwrite(2), an empty write does not extend the file.
+        if data.is_empty() {
+            return Ok(0);
+        }
         let _c = self.entry.content.write().unwrap();
         self.write_pad_hole(off)?;
         let mut done = 0;
@@ -406,6 +410,12 @@ impl File {
     /// fdatasync the backing file.
     pub fn sync_data(&self) -> io::Result<()> {
         sys::retry(|| rustix::fs::fdatasync(&self.fd))
+    }
+}
+
+impl std::fmt::Debug for File {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("File").field("dev", &self.key.0).field("ino", &self.key.1).field("writable", &self.writable).finish()
     }
 }
 

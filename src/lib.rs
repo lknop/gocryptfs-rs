@@ -300,3 +300,13 @@ pub(crate) struct Inner {
 pub struct Volume {
     pub(crate) inner: Arc<Inner>,
 }
+
+impl fmt::Debug for Volume {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Volume")
+            .field("plaintext_names", &self.inner.plaintext_names)
+            .field("deterministic_names", &self.inner.deterministic_names)
+            .field("read_only", &self.inner.read_only)
+            .finish_non_exhaustive()
+    }
+}
