@@ -281,7 +281,7 @@ fn writers_through_hard_links_share_locks() {
                 let f = Arc::new(vol.open_file(name, OpenOptions::new().write(true)).unwrap());
                 for round in 0..30u8 {
                     f.write_at(
-                        &vec![(t as u8) << 4 | round % 16; REGION],
+                        &vec![((t as u8) << 4) | (round % 16); REGION],
                         (t * REGION) as u64,
                     )
                     .unwrap();
@@ -292,7 +292,7 @@ fn writers_through_hard_links_share_locks() {
     let all = read(&vol, "b").unwrap();
     assert_eq!(all.len(), 8 * REGION);
     for t in 0..8 {
-        let want = (t as u8) << 4 | 29 % 16;
+        let want = ((t as u8) << 4) | (29 % 16);
         assert!(
             all[t * REGION..(t + 1) * REGION].iter().all(|&b| b == want),
             "region {t}"
