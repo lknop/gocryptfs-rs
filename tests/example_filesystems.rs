@@ -234,3 +234,13 @@ fn v2_2_xchacha_deterministic_names() {
         false,
     );
 }
+
+#[test]
+fn master_key_format_round_trips() {
+    let key: [u8; 32] = std::array::from_fn(|i| (i * 37 + 5) as u8);
+    let s = gocryptfs::format_master_key(&key);
+    assert_eq!(s.len(), 64 + 7);
+    assert_eq!(s.split('-').count(), 8);
+    assert_eq!(*gocryptfs::parse_master_key(&s).unwrap(), key);
+    assert!(s.starts_with("052a4f74-"), "{}", &*s);
+}

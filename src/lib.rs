@@ -51,7 +51,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::SystemTime;
 
-pub use config::{ConfFile, InitOptions, parse_master_key};
+pub use config::{ConfFile, InitOptions, format_master_key, parse_master_key};
 pub use crypto::{ContentCipher, KEY_LEN};
 pub use dir::Dir;
 pub use file::File;

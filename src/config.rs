@@ -430,6 +430,20 @@ pub(crate) fn create(
     Ok((cf, key))
 }
 
+/// The master key as gocryptfs prints it after `-init`: hex digits in groups
+/// of eight joined by dashes, on one line. [`parse_master_key`] reads it back.
+pub fn format_master_key(key: &[u8; KEY_LEN]) -> Zeroizing<String> {
+    let mut out = Zeroizing::new(String::with_capacity(KEY_LEN * 2 + 7));
+    for (i, b) in key.iter().enumerate() {
+        if i > 0 && i % 4 == 0 {
+            out.push('-');
+        }
+        out.push(char::from_digit(u32::from(b >> 4), 16).unwrap());
+        out.push(char::from_digit(u32::from(b & 15), 16).unwrap());
+    }
+    out
+}
+
 /// Parse a master key in the format gocryptfs prints it
 /// (`ed7f6d83-40cce86c-...`, dashes and whitespace optional).
 pub fn parse_master_key(s: &str) -> Result<Zeroizing<[u8; KEY_LEN]>, Error> {
