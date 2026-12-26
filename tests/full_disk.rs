@@ -66,3 +66,49 @@ fn a_failed_write_past_the_end_keeps_the_last_block() {
     assert!(failed > 0, "the disk never filled up");
     assert!(lost.is_empty(), "{} of {failed}: {:?}", lost.len(), lost[0]);
 }
+
+/// Shrinking to a size inside a hole has to write that block, which takes
+/// space. On a full disk that may fail, but must leave the file readable.
+#[test]
+fn shrinking_into_a_hole_on_a_full_disk_keeps_the_file_readable() {
+    let Ok(small) = std::env::var("SMALL_FS") else {
+        eprintln!("SMALL_FS not set, skipping");
+        return;
+    };
+    let tmp = tempfile::tempdir_in(small).unwrap();
+    let cipher = tmp.path().join("cipher");
+    std::fs::create_dir(&cipher).unwrap();
+    let opts = InitOptions {
+        scrypt_log_n: 10,
+        ..Default::default()
+    };
+    Volume::init(&cipher, b"test", &opts).unwrap();
+    let vol = Volume::open(&cipher, b"test").unwrap();
+    let fill = tmp.path().join("fill");
+    for free_pages in 0..4u64 {
+        let f = vol
+            .open_file("f", OpenOptions::new().create(true).truncate(true))
+            .unwrap();
+        f.write_at(&[9; 4096], 0).unwrap();
+        f.set_len(1 << 20).unwrap(); // blocks 1 to 254 are holes
+        let mut w = RawFile::create(&fill).unwrap();
+        while w.write(&[2; 65536]).is_ok_and(|n| n > 0) {}
+        while w.write(&[2; 1]).is_ok_and(|n| n > 0) {}
+        let len = w.metadata().unwrap().len();
+        w.set_len(len - 4096 * free_pages).unwrap();
+        let res = f.set_len(500_100);
+        let size = f.len().unwrap();
+        assert!(
+            if res.is_ok() { size == 500_100 } else { size == 1 << 20 },
+            "{free_pages} free pages: {res:?}, size {size}"
+        );
+        let mut buf = vec![0; 1 << 20];
+        let n = f
+            .read_at(&mut buf, 0)
+            .unwrap_or_else(|e| panic!("{free_pages} free pages: read: {e}"));
+        assert_eq!(n as u64, size);
+        assert!(buf[..4096].iter().all(|&b| b == 9) && buf[4096..n].iter().all(|&b| b == 0));
+        drop(w);
+        std::fs::remove_file(&fill).unwrap();
+    }
+}

@@ -432,11 +432,16 @@ impl File {
             Vec::new()
         };
         // Overwrite the block in place before cutting the file: that needs no
-        // new disk space, so a full disk can't lose the block.
+        // new disk space, so a full disk can't lose the block. If the block
+        // is a hole it does, so reserve it first, or a short write would
+        // leave it neither a hole nor valid.
         let mut end = cipher_off;
         if !data.is_empty() {
             let (id, _) = self.load_or_create_file_id()?;
             let ct = self.ce().encrypt_blocks(&[data], block_no, &id);
+            if self.inner.prealloc {
+                sys::prealloc(self.fd(), cipher_off, ct.len() as u64)?;
+            }
             sys::pwrite_all(self.fd(), &ct, cipher_off)?;
             end += ct.len() as u64;
         }
