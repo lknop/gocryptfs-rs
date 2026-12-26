@@ -102,6 +102,8 @@ instead), `-sharedstorage`, `-badname`, macOS Unicode normalization.
   renames over existing files, concurrent writers through hard links. With
   `$SMALL_FS` pointing at a small filesystem it also fills the disk and checks
   that nothing stored is lost.
+- `tests/full_disk.rs`, also only with `$SMALL_FS`: a write that fails while
+  another program takes the freed space keeps the stored data.
 - `examples/gcfs.rs` with `scripts/crosscheck.sh`: on a machine with FUSE and
   the reference gocryptfs, Rust and gocryptfs create, fill and fuzz volumes of
   every flavour and check each other's work: through real mounts, with
@@ -128,10 +130,12 @@ target, as the kernel does in front of a gocryptfs mount, and a `.name` file
 left without its entry by a crash is replaced instead of blocking the name
 with `EEXIST`.
 
-Kept as in gocryptfs: shrinking a file to a size within a block truncates
-before rewriting that block, so a crash in between loses the block's kept
-part; and an all-zero ciphertext block reads as zeros (a hole), also in xattr
-values.
+Shrinking a file to a size within a block overwrites that block before
+truncating, where gocryptfs truncates first and can lose the block's kept part
+when the disk is full. A crash in between can still leave the block unreadable.
+
+Kept as in gocryptfs: an all-zero ciphertext block reads as zeros (a hole),
+also in xattr values.
 
 ## License
 

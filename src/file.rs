@@ -431,11 +431,16 @@ impl File {
         } else {
             Vec::new()
         };
-        sys::retry(|| rustix::fs::ftruncate(&self.fd, cipher_off))?;
-        if last_len > 0 {
-            self.do_write(&data, plain_off)?;
+        // Overwrite the block in place before cutting the file: that needs no
+        // new disk space, so a full disk can't lose the block.
+        let mut end = cipher_off;
+        if !data.is_empty() {
+            let (id, _) = self.load_or_create_file_id()?;
+            let ct = self.ce().encrypt_blocks(&[data], block_no, &id);
+            sys::pwrite_all(self.fd(), &ct, cipher_off)?;
+            end += ct.len() as u64;
         }
-        Ok(())
+        sys::retry(|| rustix::fs::ftruncate(&self.fd, end))
     }
 
     /// Grow the file; new blocks in the middle become holes (truncateGrowFile).
